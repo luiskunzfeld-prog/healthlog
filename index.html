@@ -3,10 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Vitora</title>
+  <title>Vohla</title>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Vitora" />
+  <meta name="apple-mobile-web-app-title" content="Vohla" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
   <meta name="theme-color" content="#0A0806" />
   <!-- manifest loaded dynamically below -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -58,7 +60,7 @@
       font-family:'DM Serif Display',Georgia,serif;
       font-size:32px;font-weight:400;letter-spacing:0.5px;
       color:#EAE0D0;
-    ">Health<span style="color:#C8B89A">Log</span></div>
+    ">Voh<span style="color:#C8B89A">la</span></div>
     <div style="font-size:11px;color:#3A3028;letter-spacing:1.5px;text-transform:uppercase;margin-top:4px;">Wird geladen…</div>
   </div>
   <div style="display:flex;gap:6px;margin-top:8px;">
@@ -132,9 +134,47 @@ const calcBMI = (w,h) => h&&w ? +(w/((h/100)**2)).toFixed(1) : null;
 const avg     = arr => arr.length ? +(arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1) : null;
 
 const store = {
-  get: k => { try{const v=localStorage.getItem(k);return v?JSON.parse(v):null;}catch{return null;} },
-  set: (k,v) => { try{localStorage.setItem(k,JSON.stringify(v));}catch{} },
+  problem: null,      // 'speichern' | 'defekt'
+  onProblem: null,
+  report: p => { store.problem=p; if(store.onProblem) store.onProblem(p); },
+  get: k => {
+    let v=null;
+    try{ v=localStorage.getItem(k); return v?JSON.parse(v):null; }
+    catch{
+      // Unlesbare Daten sichern, bevor die App sie überschreibt
+      if(v){ try{localStorage.setItem(k+'_defekt',v);}catch{} store.report('defekt'); }
+      return null;
+    }
+  },
+  set: (k,v) => { try{localStorage.setItem(k,JSON.stringify(v));}catch{ store.report('speichern'); } },
 };
+
+// ── Import zusammenführen ────────────────────────────────────────────────────
+// Gleicher Inhalt = gleicher Typ, Tag und Werte. Gezählt wird pro Vorkommen,
+// damit z. B. zwei echte Gläser Wasser am selben Tag erhalten bleiben.
+const stableJSON = v => Array.isArray(v) ? '['+v.map(stableJSON).join(',')+']'
+  : v && typeof v==='object' ? '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stableJSON(v[k])).join(',')+'}'
+  : JSON.stringify(v) ?? 'null';
+const entryKey = e => `${e.type}|${e.date}|${stableJSON(e.data)}`;
+const ONE_PER_DAY = ['gewicht','schlaf','schritte']; // nur bei Importen aus anderen Apps
+
+function mergeImport(existing, incoming, isBackup) {
+  const ids  = new Set(existing.map(e=>e.id));
+  const days = new Set(existing.map(e=>`${e.type}|${e.date}`));
+  const count = new Map();
+  existing.forEach(e=>count.set(entryKey(e),(count.get(entryKey(e))||0)+1));
+  const take = k => { const n=count.get(k)||0; if(n>0) count.set(k,n-1); return n>0; };
+  // Zuerst alle Einträge, die über die ID schon bekannt sind
+  const rest = incoming.filter(e=>{
+    if(isBackup && ids.has(e.id)){ take(entryKey(e)); return false; }
+    return true;
+  });
+  return rest.filter(e=>{
+    if(take(entryKey(e))) return false;
+    if(!isBackup && ONE_PER_DAY.includes(e.type) && days.has(`${e.type}|${e.date}`)) return false;
+    return true;
+  });
+}
 
 // ══════════════════════════════════════════════════════════════════════════════
 // REFERENZ-PORTIONEN-SYSTEM
@@ -951,87 +991,126 @@ function buildDailyMatrix(entries) {
 }
 
 // ── Alle Korrelationen berechnen ─────────────────────────────────────────────
-// Gibt Array von {target, factor, r, n, pairs} sortiert nach |r| absteigend
-function computeAllCorrelations(matrix) {
-  const dates = Object.keys(matrix);
-  const results = [];
+// Nur Schlaf, Sport, Schritte. Angezeigt wird ein Zusammenhang erst, wenn er
+// auch nach Korrektur für die Zahl der Vergleiche kaum durch Zufall entsteht.
+const CORR_FACTOR_KEYS = ['sleepHours','sleepQuality','sportMinutes','steps'];
+const CORR_MIN_DAYS  = 14;   // gemeinsame Tage je Vergleich
+const CORR_MIN_GROUP = 4;    // Tage je Vergleichsgruppe
+const CORR_ALPHA     = 0.05; // Fehlalarm-Risiko über ALLE Vergleiche zusammen
 
-  const factorKeys = Object.keys(CORR_FACTORS).filter(k => !CORR_TARGETS.includes(k));
+// Regularisierte unvollständige Betafunktion (für den p-Wert)
+function lnGamma(x) {
+  const c=[76.18009172947146,-86.50532032941677,24.01409824083091,-1.231739572450155,0.001208650973866179,-0.000005395239384953];
+  let y=x, t=x+5.5; t-=(x+0.5)*Math.log(t);
+  let ser=1.000000000190015;
+  for (let j=0;j<6;j++) ser+=c[j]/++y;
+  return -t+Math.log(2.5066282746310005*ser/x);
+}
+function betaCF(a,b,x) {
+  const tiny=1e-30, fix=v=>Math.abs(v)<tiny?tiny:v;
+  let c=1, d=1/fix(1-(a+b)*x/(a+1)), h=d;
+  for (let m=1;m<=200;m++) {
+    let aa=m*(b-m)*x/((a-1+2*m)*(a+2*m));
+    d=1/fix(1+aa*d); c=fix(1+aa/c); h*=d*c;
+    aa=-(a+m)*(a+b+m)*x/((a+2*m)*(a+1+2*m));
+    d=1/fix(1+aa*d); c=fix(1+aa/c);
+    const del=d*c; h*=del;
+    if (Math.abs(del-1)<1e-10) break;
+  }
+  return h;
+}
+function betaInc(a,b,x) {
+  if (x<=0) return 0;
+  if (x>=1) return 1;
+  const f=Math.exp(lnGamma(a+b)-lnGamma(a)-lnGamma(b)+a*Math.log(x)+b*Math.log(1-x));
+  return x<(a+1)/(a+b+2) ? f*betaCF(a,b,x)/a : 1-f*betaCF(b,a,1-x)/b;
+}
+
+// Aufeinanderfolgende Tage ähneln sich oft. Dann zählen sie weniger.
+function lag1(v) {
+  const m=v.reduce((a,b)=>a+b,0)/v.length;
+  let num=0, den=0;
+  for (let i=0;i<v.length;i++) {
+    den+=(v[i]-m)**2;
+    if (i) num+=(v[i]-m)*(v[i-1]-m);
+  }
+  return den ? num/den : 0;
+}
+function pValue(r, xs, ys) {
+  const n=xs.length, k=lag1(xs)*lag1(ys);
+  const nEff=Math.max(3, Math.min(n, n*(1-k)/(1+k)));
+  return betaInc((nEff-2)/2, 0.5, Math.max(0, 1-r*r));
+}
+
+// Teilt die Tage am Median in zwei Gruppen
+function splitByFactor(pairs) {
+  const s=[...pairs].sort((a,b)=>a.x-b.x), mid=Math.floor(s.length/2);
+  const median=s.length%2===0 ? (s[mid-1].x+s[mid].x)/2 : s[mid].x;
+  let low=s.filter(p=>p.x<=median), high=s.filter(p=>p.x>median), strictHigh=true;
+  if (high.length<CORR_MIN_GROUP) {
+    low=s.filter(p=>p.x<median); high=s.filter(p=>p.x>=median); strictHigh=false;
+  }
+  return { median, low, high, strictHigh };
+}
+
+function computeAllCorrelations(matrix) {
+  const dates = Object.keys(matrix).sort();
+  const tests = [];
 
   CORR_TARGETS.forEach(target => {
-    factorKeys.forEach(factor => {
+    CORR_FACTOR_KEYS.forEach(factor => {
       // Nur Tage nehmen wo BEIDE Werte vorhanden sind
       const pairs = dates
         .filter(d => matrix[d][target] != null && matrix[d][factor] != null)
         .map(d => ({ x: matrix[d][factor], y: matrix[d][target], date: d }));
+      if (pairs.length < CORR_MIN_DAYS) return;
 
-      if (pairs.length < 7) return;
+      const { low, high } = splitByFactor(pairs);
+      if (low.length < CORR_MIN_GROUP || high.length < CORR_MIN_GROUP) return;
 
-      const xs = pairs.map(p=>p.x);
-      const ys = pairs.map(p=>p.y);
+      const xs = pairs.map(p=>p.x), ys = pairs.map(p=>p.y);
       const r = pearson(xs, ys);
       if (r === null) return;
-      if (Math.abs(r) < 0.15) return; // Schwelle: zu schwach um interessant zu sein
-
-      results.push({ target, factor, r, n: pairs.length, pairs });
+      tests.push({ target, factor, r, n: pairs.length, pairs, p: pValue(r, xs, ys) });
     });
   });
 
-  // Sortieren nach Stärke der Korrelation
-  return results.sort((a,b) => Math.abs(b.r) - Math.abs(a.r));
+  return tests
+    .filter(t => t.p <= CORR_ALPHA / tests.length)
+    .sort((a,b) => Math.abs(b.r) - Math.abs(a.r));
 }
 
 // ── Insight-Text generieren ───────────────────────────────────────────────────
-// Vergleich: obere vs. untere Hälfte des Faktors → Prozentdifferenz im Zielwert
-function generateInsightText(corr, matrix) {
+const fmtDE = (v, d=1) => v.toLocaleString('de-DE', { maximumFractionDigits: d });
+
+function generateInsightText(corr) {
   const { target, factor, r, pairs } = corr;
-  const tLabel = CORR_FACTORS[target].label;
-  const fLabel = CORR_FACTORS[factor].label;
-  const fUnit  = CORR_FACTORS[factor].unit;
-
-  // Median des Faktors berechnen
-  const sorted = [...pairs].sort((a,b)=>a.x-b.x);
-  const mid = Math.floor(sorted.length / 2);
-  const medianX = sorted.length % 2 === 0
-    ? (sorted[mid-1].x + sorted[mid].x) / 2
-    : sorted[mid].x;
-
-  const low  = pairs.filter(p=>p.x <= medianX);
-  const high = pairs.filter(p=>p.x >  medianX);
+  const { median, low, high, strictHigh } = splitByFactor(pairs);
   if (!low.length || !high.length) return null;
 
-  const avgLow  = +(low.reduce((s,p)=>s+p.y,0)  / low.length).toFixed(1);
-  const avgHigh = +(high.reduce((s,p)=>s+p.y,0) / high.length).toFixed(1);
+  const avg = g => fmtDE(g.reduce((s,p)=>s+p.y,0) / g.length);
+  const up = r > 0;
+  const med = fmtDE(median, factor==='steps' || factor==='sportMinutes' ? 0 : 1);
+  const over  = strictHigh ? 'mehr als' : 'mindestens';
+  const under = strictHigh ? 'höchstens' : 'weniger als';
 
-  // Prozentuale Differenz (relativ zum Gesamtdurchschnitt)
-  const totalAvg = +(pairs.reduce((s,p)=>s+p.y,0) / pairs.length).toFixed(1);
-  const diffPct = totalAvg > 0 ? Math.abs(Math.round(((avgHigh - avgLow) / totalAvg) * 100)) : 0;
+  const F = {
+    sleepHours:   { head:'Längerer Schlaf',  hi:`${over} ${med} Std Schlaf`,  lo:`${under} ${med} Std Schlaf` },
+    sleepQuality: { head:'Besserer Schlaf',  hi:`Schlafqualität ${strictHigh?'über':'ab'} ${med}/5`, lo:`Schlafqualität ${strictHigh?'bis':'unter'} ${med}/5` },
+    sportMinutes: { head:'Längerer Sport',   hi:`${over} ${med} min Sport`,   lo:`${under} ${med} min Sport` },
+    steps:        { head:'Mehr Schritte',    hi:`${over} ${med} Schritten`,   lo:`${under} ${med} Schritten` },
+  }[factor];
+  const T = {
+    mood:   up ? 'besserer Stimmung' : 'schlechterer Stimmung',
+    energy: up ? 'mehr Energie'      : 'weniger Energie',
+    stress: up ? 'mehr Stress'       : 'weniger Stress',
+  }[target];
+  const tLabel = CORR_FACTORS[target].label;
 
-  // Medianwert formatieren
-  const medFmt = medianX >= 1000
-    ? `${(medianX/1000).toFixed(1)}k` : medianX < 10
-    ? medianX.toFixed(1) : Math.round(medianX);
-
-  // Richtungslogik: Stress ist negativ, also invertieren
-  const targetIsNeg = target === 'stress';
-
-  if (r > 0) {
-    // Positiver Zusammenhang: mehr X → mehr Y
-    const moreIsBetter = !targetIsNeg; // mehr Stimmung/Energie = gut; mehr Stress = schlecht
-    return {
-      headline: `Mehr ${fLabel} → ${moreIsBetter ? 'bessere' : 'höhere'} ${tLabel}`,
-      body: `An Tagen mit viel ${fLabel} (>${medFmt}${fUnit ? ' '+fUnit : ''}) liegt deine ${tLabel} im Schnitt bei ${avgHigh}/10 — vs. ${avgLow}/10 an weniger aktiven Tagen (+${diffPct}%).`,
-      positive: moreIsBetter,
-    };
-  } else {
-    // Negativer Zusammenhang: mehr X → weniger Y
-    const moreIsBetter = targetIsNeg; // weniger Stress ist besser
-    return {
-      headline: `Weniger ${fLabel} → ${moreIsBetter ? 'bessere' : 'schlechtere'} ${tLabel}`,
-      body: `An Tagen mit wenig ${fLabel} (≤${medFmt}${fUnit ? ' '+fUnit : ''}) liegt deine ${tLabel} im Schnitt bei ${avgLow}/10 — ${diffPct}% ${moreIsBetter ? 'besser' : 'schlechter'} als an aktiveren Tagen.`,
-      positive: moreIsBetter,
-    };
-  }
+  return {
+    headline: `${F.head} fällt mit ${T} zusammen`,
+    body: `An Tagen mit ${F.hi} liegt ${tLabel} im Schnitt bei ${avg(high)}/10, an Tagen mit ${F.lo} bei ${avg(low)}/10.`,
+  };
 }
 
 // ── r-Wert Hilfsfunktionen ────────────────────────────────────────────────────
@@ -3979,9 +4058,10 @@ function HealthImport({ onImport, settings }) {
     try{
       const j=JSON.parse(rawText);
       const imported=(j.entries||[]).filter(e=>e.id&&e.date&&e.type&&e.data);
-      imported.forEach(e=>entries.push({...e,id:uid(),note:(e.data?.note||'')+' (importiert)'}));
-      return {source:'Vitora Backup',count:imported.length};
-    }catch(e){errors.push('JSON: '+e.message);return {source:'Vitora Backup',count:0};}
+      imported.forEach(e=>entries.push(e));
+      const backup={ settings:j.settings||null, rezepte:j.rezepte||[], dismissedTips:j.dismissedTips||[] };
+      return {source:'Vohla Backup',count:imported.length,backup};
+    }catch(e){errors.push('JSON: '+e.message);return {source:'Vohla Backup',count:0};}
   };
 
   // ── Haupt-Parser ──────────────────────────────────────────────────────────
@@ -4072,7 +4152,7 @@ function HealthImport({ onImport, settings }) {
     }
   };
 
-  const confirm = () => { onImport(parsed.entries); setState('done'); };
+  const confirm = () => { setState('done'); onImport(parsed.entries, parsed.stats?.backup); };
   const reset   = () => { setState('idle'); setParsed(null); setErr(''); };
 
   const APPS=[
@@ -4082,7 +4162,7 @@ function HealthImport({ onImport, settings }) {
     {id:'samsung',  l:'Samsung Health'},
     {id:'fitbit',   l:'Fitbit'},
     {id:'mfp',      l:'MyFitnessPal'},
-    {id:'json',     l:'Vitora JSON'},
+    {id:'json',     l:'Vohla JSON'},
     {id:'csv',      l:'Eigene CSV'},
     {id:'flo',      l:'Flo'},
     {id:'clue',     l:'Clue'},
@@ -4095,7 +4175,7 @@ function HealthImport({ onImport, settings }) {
     samsung:'Samsung Health App → Profil → Daten herunterladen → ZIP auswählen',
     fitbit:'Fitbit → Einstellungen → Daten exportieren → ZIP oder einzelne JSON',
     mfp:'MyFitnessPal → Daten exportieren → diary.csv auswählen',
-    json:'Vitora → Daten → JSON Backup → Datei auswählen',
+    json:'Vohla → Daten → JSON Backup → Datei auswählen',
     csv:'CSV mit Spalten: date,steps oder date,weight',
     flo:'Flo → Profil → Kontoeinstellungen → Daten exportieren → CSV auswählen',
     clue:'Clue → Einstellungen → Daten exportieren → CSV-Datei auswählen',
@@ -4166,6 +4246,11 @@ function HealthImport({ onImport, settings }) {
               <div key={i} style={{fontSize:11,color:C.danger,lineHeight:1.6}}>• {e}</div>
             ))}
             {parsed.errors.length>5&&<div style={{fontSize:11,color:C.muted}}>…und {parsed.errors.length-5} weitere</div>}
+          </div>
+        )}
+        {parsed.stats?.backup&&(
+          <div style={{fontSize:11,color:C.muted,marginBottom:10,lineHeight:1.6}}>
+            Einstellungen werden aus dem Backup übernommen, Rezepte ergänzt.
           </div>
         )}
         {parsed.entries.length>0&&<>
@@ -5034,7 +5119,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v7.3' },
+        { label:'Version',          value: 'v7.7' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5488,6 +5573,9 @@ function App() {
   // Akzentfarbe aus Settings übernehmen (mutiert C vor jedem Render)
   C.accent = settings.accentColor || '#C8B89A';
 
+  const [storageProblem,setStorageProblem] = useState(()=>store.problem);
+  const [importInfo,setImportInfo] = useState(null);
+  useEffect(()=>{ store.onProblem=setStorageProblem; setStorageProblem(store.problem); return ()=>{store.onProblem=null;}; },[]);
   useEffect(()=>{ store.set('entries',entries); },[entries]);
   useEffect(()=>{ store.set('settings',settings); },[settings]);
 
@@ -5535,16 +5623,21 @@ function App() {
     setEditing(null);
   },[]);
 
-  const importHealth = useCallback(newEntries=>{
-    setEntries(prev=>{
-      const existingKeys = new Set(prev.map(e=>`${e.type}|${e.date}`));
-      const filtered = newEntries.filter(e=>{
-        if(e.type==='gewicht'||e.type==='schlaf') return !existingKeys.has(`${e.type}|${e.date}`);
-        return true;
-      });
-      return [...filtered,...prev].sort((a,b)=>b.ts-a.ts);
-    });
-  },[]);
+  const importHealth = useCallback((newEntries, backup)=>{
+    const added = mergeImport(entries, newEntries, !!backup);
+    setEntries(prev=>[...added,...prev].sort((a,b)=>b.ts-a.ts));
+    if (backup) {
+      if (backup.settings) setSettings(prev=>({...prev,...backup.settings}));
+      const have = store.get('hl_rezepte')||[];
+      const seen = new Set(have.map(r=>r.id));
+      store.set('hl_rezepte',[...have,...backup.rezepte.filter(r=>!seen.has(r.id))]);
+      if (backup.dismissedTips.length)
+        store.set('hl_dismissed_tips',[...new Set([...(store.get('hl_dismissed_tips')||[]),...backup.dismissedTips])]);
+    }
+    const skipped = newEntries.length-added.length;
+    setImportInfo(`${added.length} Einträge importiert, ${skipped} schon vorhanden übersprungen.`);
+    setTimeout(()=>setImportInfo(null),6000);
+  },[entries]);
 
   // Today aggregates
   const todayEs  = useMemo(()=>entries.filter(e=>e.date===toDay()),[entries]);
@@ -5653,18 +5746,32 @@ function App() {
   const massE = useMemo(()=>filtered('koerpermass'),[filtered]);
   const zyklusE = useMemo(()=>filtered('zyklus').sort((a,b)=>a.date.localeCompare(b.date)),[filtered]);
 
+  const deleteAll = () => {
+    if (!window.confirm('Wirklich ALLES löschen? Einträge, Einstellungen und Rezepte sind danach weg.')) return;
+    Object.keys(localStorage)
+      .filter(k=>k==='entries'||k==='settings'||k==='entries_defekt'||k==='settings_defekt'||k.startsWith('hl_'))
+      .forEach(k=>localStorage.removeItem(k));
+    // Zwischengespeicherte Lebensmittelsuchen ebenfalls entfernen
+    const done = () => window.location.reload();
+    if (!window.caches) return done();
+    caches.keys()
+      .then(names=>Promise.all(names.map(n=>caches.open(n).then(c=>c.keys().then(reqs=>
+        Promise.all(reqs.filter(r=>r.url.includes('openfoodfacts')).map(r=>c.delete(r))))))))
+      .then(done, done);
+  };
+
   const exportXLSX = () => {
     const wb=XLSX.utils.book_new();
     Object.entries(METRICS).forEach(([key,m])=>{
       const rows=entries.filter(e=>e.type===key).map(e=>({Datum:e.date,...e.data}));
       if(rows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),m.label);
     });
-    XLSX.writeFile(wb,`Vitora_${toDay()}.xlsx`);
+    XLSX.writeFile(wb,`Vohla_${toDay()}.xlsx`);
   };
 
   const exportJSON = () => {
-    const blob=new Blob([JSON.stringify({entries,settings,exported:new Date().toISOString()},null,2)],{type:'application/json'});
-    Object.assign(document.createElement('a'),{href:URL.createObjectURL(blob),download:`Vitora_${toDay()}.json`}).click();
+    const blob=new Blob([JSON.stringify({version:2,entries,settings,rezepte:store.get('hl_rezepte')||[],dismissedTips:store.get('hl_dismissed_tips')||[],exported:new Date().toISOString()},null,2)],{type:'application/json'});
+    Object.assign(document.createElement('a'),{href:URL.createObjectURL(blob),download:`Vohla_${toDay()}.json`}).click();
   };
 
   const dayStr = new Date().toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'});
@@ -6679,8 +6786,8 @@ function App() {
 
       <div style={{...ST.card,borderColor:`${C.danger}20`,background:'#180A08',marginTop:4}}>
         <div style={{fontSize:12,fontWeight:600,color:C.danger,marginBottom:3}}>Daten löschen</div>
-        <div style={{fontSize:11,color:C.muted,marginBottom:10,lineHeight:1.5}}>Alle Einträge permanent entfernen.</div>
-        <button style={ST.outbtn(C.danger)} onClick={()=>{ if(confirm('Wirklich alle Daten löschen?')){setEntries([]);localStorage.removeItem('entries');} }}>Alle Daten löschen</button>
+        <div style={{fontSize:11,color:C.muted,marginBottom:10,lineHeight:1.5}}>Einträge, Einstellungen und Rezepte auf diesem Gerät entfernen. Vorher ein Backup herunterladen.</div>
+        <button style={ST.outbtn(C.danger)} onClick={deleteAll}>Alle Daten löschen</button>
       </div>
     </>;
   }
@@ -6689,15 +6796,11 @@ function App() {
   function InsightsTab() {
     const [selected, setSelected] = useState(null); // { corr } für Scatter-Popup
     const [filterTarget, setFilterTarget] = useState('all');
-    const [minN, setMinN] = useState(7);
 
     // ── Alle Berechnungen memoized ──────────────────────────────────────────
     const matrix = useMemo(() => buildDailyMatrix(entries), [entries]);
 
-    const allCorrelations = useMemo(() => {
-      const raw = computeAllCorrelations(matrix);
-      return raw.filter(c => c.n >= minN);
-    }, [matrix, minN]);
+    const allCorrelations = useMemo(() => computeAllCorrelations(matrix), [matrix]);
 
     const filteredCorr = useMemo(() =>
       filterTarget === 'all'
@@ -6706,12 +6809,12 @@ function App() {
       [allCorrelations, filterTarget]
     );
 
-    // ── Anzahl Stimmungs-Einträge ───────────────────────────────────────────
+    // ── Tage mit Stimmungseintrag ───────────────────────────────────────────
     const moodCount = useMemo(() =>
-      entries.filter(e=>e.type==='stimmung').length, [entries]);
+      new Set(entries.filter(e=>e.type==='stimmung').map(e=>e.date)).size, [entries]);
 
     // ── Minimum-Daten-Prüfung ───────────────────────────────────────────────
-    if (moodCount < 7) {
+    if (moodCount < CORR_MIN_DAYS) {
       return (
         <div style={{...ST.card,textAlign:'center',padding:'32px 20px'}}>
           <div style={{fontSize:32,marginBottom:12}}>📊</div>
@@ -6719,12 +6822,12 @@ function App() {
             Noch zu wenig Daten
           </div>
           <div style={{fontSize:12,color:C.muted,lineHeight:1.8,marginBottom:16}}>
-            Für aussagekräftige Korrelationen werden mindestens <strong style={{color:C.accent}}>7 Stimmungseinträge</strong> benötigt.<br/>
-            Aktuell: <strong style={{color:C.accent}}>{moodCount}</strong> Einträge
+            Für aussagekräftige Korrelationen werden mindestens <strong style={{color:C.accent}}>14 Tage mit Stimmungseintrag</strong> benötigt.<br/>
+            Aktuell: <strong style={{color:C.accent}}>{moodCount}</strong> Tage
           </div>
           <div style={{fontSize:11,color:C.faint,lineHeight:1.6,padding:'10px 14px',
             background:C.cardAlt,borderRadius:8,border:`1px solid ${C.border}`}}>
-            Tipp: Trage täglich Stimmung, Schlaf und Sport ein — nach einer Woche erscheinen hier automatisch deine persönlichen Insights.
+            Tipp: Trage täglich Stimmung, Schlaf, Sport und Schritte ein. Nach zwei Wochen prüft die App, ob es sichere Muster gibt.
           </div>
         </div>
       );
@@ -6740,7 +6843,7 @@ function App() {
           Deine Insights
         </div>
         <div style={{fontSize:11,color:C.muted,lineHeight:1.6}}>
-          Basierend auf <strong style={{color:C.accent}}>{moodCount} Stimmungseinträgen</strong> und {entries.length} Gesamteinträgen. Pearson r — je näher an ±1, desto stärker der Zusammenhang.
+          Schlaf, Sport und Schritte im Vergleich mit Stimmung, Energie und Stress. Basis: <strong style={{color:C.accent}}>{moodCount} Tage</strong> mit Stimmungseintrag.
         </div>
       </div>
 
@@ -6756,31 +6859,19 @@ function App() {
             {l}
           </button>
         ))}
-        <div style={{marginLeft:'auto',display:'flex',alignItems:'center',gap:6}}>
-          <span style={{fontSize:10,color:C.faint}}>Min. Tage:</span>
-          {[7,14,30].map(n=>(
-            <button key={n} onClick={()=>setMinN(n)}
-              style={{padding:'4px 8px',borderRadius:6,fontSize:10,cursor:'pointer',fontFamily:'inherit',
-                border:`1px solid ${minN===n?C.accent:C.border}`,
-                background:minN===n?`${C.accent}18`:'transparent',
-                color:minN===n?C.accent:C.muted}}>
-              {n}
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* ── Keine Korrelationen ── */}
       {!topInsights.length && (
         <div style={{...ST.card,textAlign:'center',padding:'24px',color:C.muted,fontSize:12}}>
-          Keine signifikanten Korrelationen bei ≥{minN} gemeinsamen Tagen.<br/>
-          Versuche es mit weniger Minimum-Tagen.
+          Noch kein sicheres Muster.<br/>
+          Die App zeigt nur Zusammenhänge, die kaum durch Zufall entstehen. Trage weiter täglich ein.
         </div>
       )}
 
       {/* ── Insight-Karten ── */}
       {topInsights.map((corr,i)=>{
-        const insight = generateInsightText(corr, matrix);
+        const insight = generateInsightText(corr);
         if (!insight) return null;
         const tFact = CORR_FACTORS[corr.target];
         const fFact = CORR_FACTORS[corr.factor];
@@ -6845,12 +6936,11 @@ function App() {
                     {label:`Wenig ${fFact.label}`, side:'low'},
                     {label:`Viel ${fFact.label}`,  side:'high'}
                   ].map(({label,side})=>{
-                    const sorted = [...corr.pairs].sort((a,b)=>a.x-b.x);
-                    const mid = Math.floor(sorted.length/2);
-                    const half = side==='low' ? sorted.slice(0,mid) : sorted.slice(mid);
+                    const half = splitByFactor(corr.pairs)[side];
                     const halfAvg = +(half.reduce((s,p)=>s+p.y,0)/half.length).toFixed(1);
                     const pct = Math.round((halfAvg/10)*100);
-                    const col2 = side==='high' ? (isPos?C.success:C.danger) : (isPos?C.danger:C.success);
+                    const good = corr.target==='stress' ? !isPos : isPos;
+                    const col2 = (side==='high') === good ? C.success : C.danger;
                     return (
                       <div key={side} style={{...ST.card,padding:'10px 12px',border:`1px solid ${col2}30`,background:`${col2}08`}}>
                         <div style={{fontSize:9,color:C.muted,letterSpacing:0.5,textTransform:'uppercase',marginBottom:6}}>{label}</div>
@@ -6889,7 +6979,7 @@ function App() {
           <div style={{...ST.secttl,marginTop:8}}>Korrelations­matrix</div>
           <div style={{...ST.card,padding:'14px 12px'}}>
             <div style={{fontSize:11,color:C.muted,marginBottom:12,lineHeight:1.6}}>
-              Alle Faktoren gegen Stimmung, Energie und Stress. Farbe zeigt Richtung und Stärke.
+              Nur sichere Muster. „–“ heißt: noch keines gefunden. Farbe zeigt Richtung und Stärke.
             </div>
             <CorrelationMatrix correlations={allCorrelations}/>
             {/* Legende */}
@@ -6909,14 +6999,7 @@ function App() {
       <div style={{...ST.card,marginTop:4,background:C.cardAlt,border:`1px solid ${C.border}`}}>
         <div style={{fontSize:10,color:C.muted,letterSpacing:0.8,textTransform:'uppercase',marginBottom:8}}>Wie wird das berechnet?</div>
         <div style={{fontSize:11,color:C.muted,lineHeight:1.8}}>
-          Die App berechnet den <strong style={{color:C.text}}>Pearson-Korrelationskoeffizienten r</strong> für alle Tage, an denen beide Werte vorhanden sind. r misst, wie stark zwei Variablen linear zusammenhängen — unabhängig von ihrer absoluten Größe.
-        </div>
-        <div style={{marginTop:8,display:'grid',gridTemplateColumns:'1fr 1fr',gap:6}}>
-          {[['r ≥ 0.5','Starke Korrelation'],['r 0.3–0.5','Mittlere Korrelation'],['r 0.15–0.3','Schwache Korrelation'],['< 7 Tage','Nicht angezeigt']].map(([v,l])=>(
-            <div key={v} style={{fontSize:10,color:C.faint,lineHeight:1.5}}>
-              <span style={{color:C.text,fontWeight:500}}>{v}</span> — {l}
-            </div>
-          ))}
+          Die App vergleicht Tage, an denen beide Werte vorhanden sind (Korrelation r, von −1 bis +1). Ein Muster erscheint erst ab 14 gemeinsamen Tagen und nur, wenn es kaum durch Zufall entsteht. Je weniger Tage, desto deutlicher muss es sein.
         </div>
         <div style={{marginTop:10,fontSize:10,color:C.faint,lineHeight:1.6,padding:'8px 10px',
           background:`${C.danger}0A`,borderRadius:6,border:`1px solid ${C.danger}20`}}>
@@ -6935,7 +7018,7 @@ function App() {
       <header style={{flexShrink:0,padding:`calc(16px + ${top}) 20px 12px`,borderBottom:`1px solid ${C.border}`}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
           <div style={{fontFamily:"'DM Serif Display',Georgia,serif",fontSize:22,fontWeight:400,letterSpacing:0.3}}>
-            Vit<span style={{color:C.accent}}>ora</span>
+            Voh<span style={{color:C.accent}}>la</span>
           </div>
           <button onClick={()=>setShowProfile(true)}
             style={{width:34,height:34,borderRadius:'50%',border:`1.5px solid ${C.border}`,
@@ -6948,9 +7031,22 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.faint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v7.4</span>
+          <span>v7.7</span>
         </div>
       </header>
+
+      {storageProblem&&(
+        <div role="alert" style={{flexShrink:0,padding:'10px 20px',background:`${C.danger}22`,color:C.text,fontSize:12,lineHeight:1.6}}>
+          {storageProblem==='speichern'
+            ? 'Speichern fehlgeschlagen. Lade jetzt ein Backup herunter: Daten → Export.'
+            : 'Gespeicherte Daten waren nicht lesbar. Eine Kopie wurde aufbewahrt. Spiele dein letztes Backup ein.'}
+        </div>
+      )}
+      {importInfo&&(
+        <div role="status" style={{flexShrink:0,padding:'10px 20px',background:`${C.success}22`,color:C.text,fontSize:12,lineHeight:1.6}}>
+          {importInfo}
+        </div>
+      )}
 
       <main style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'20px 20px 24px',overscrollBehavior:'contain'}}>
         {tab==='dashboard' && <Dashboard/>}
