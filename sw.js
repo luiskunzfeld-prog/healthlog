@@ -1,20 +1,28 @@
-const CACHE = 'healthlog-v4';
+const CACHE = 'vohla-v8';
+// Bibliotheken tragen die Version im Namen und ändern sich nie → direkt aus dem Speicher
+const FEST = ['./react-18.3.1.js','./react-dom-18.3.1.js','./chart-4.4.1.js','./jszip-3.10.1.js','./xlsx-0.18.5.js','./zxing.js','./zxing.wasm'];
+const APP = ['./','./app.js?v=8.0','./manifest.json','./icon-192.png'];
 
-self.addEventListener('install', e => e.waitUntil(self.skipWaiting()));
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('install', e => e.waitUntil(
+  caches.open(CACHE).then(c => c.addAll([...APP, ...FEST])).then(() => self.skipWaiting())
+));
+self.addEventListener('activate', e => e.waitUntil(
+  caches.keys()
+    .then(namen => Promise.all(namen.filter(n => n !== CACHE).map(n => caches.delete(n))))
+    .then(() => self.clients.claim())
+));
 
-// Network first — immer aktuelle Version laden
-// Kein Internet → Cache als Fallback
 self.addEventListener('fetch', e => {
   // chrome-extension:// und andere nicht-http(s) Schemes überspringen
-  if (!e.request.url.startsWith('http')) return;
-  e.respondWith(
-    fetch(e.request)
-      .then(res => {
-        const clone = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, clone));
-        return res;
-      })
-      .catch(() => caches.match(e.request))
-  );
+  if (e.request.method !== 'GET' || !e.request.url.startsWith('http')) return;
+  const speichern = res => {
+    if (res.ok) { const kopie = res.clone(); caches.open(CACHE).then(c => c.put(e.request, kopie)); }
+    return res;
+  };
+  if (FEST.some(f => e.request.url === new URL(f, self.location).href)) {
+    e.respondWith(caches.match(e.request).then(treffer => treffer || fetch(e.request).then(speichern)));
+    return;
+  }
+  // Sonst: zuerst Netz (immer aktuelle Version), ohne Internet aus dem Speicher
+  e.respondWith(fetch(e.request).then(speichern).catch(() => caches.match(e.request).then(t => t || (e.request.mode === 'navigate' ? caches.match('./') : t))));
 });
