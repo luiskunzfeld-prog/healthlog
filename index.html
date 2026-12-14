@@ -93,7 +93,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" crossorigin></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" crossorigin></script>
 <script src="https://unpkg.com/@babel/standalone@7.23.10/babel.min.js" crossorigin></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js" crossorigin></script>
 
 <script type="text/babel">
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
@@ -2082,6 +2081,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
   const startLiveScan = async () => {
     setLiveScanErr('');
     setLiveScanning(true);
+    if (!('BarcodeDetector' in window)) ladeZXing().catch(()=>{}); // schon während die Kamera startet
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video:{ facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720} }
@@ -2091,22 +2091,15 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       if (!liveVideoRef.current) { stream.getTracks().forEach(t=>t.stop()); return; }
       liveVideoRef.current.srcObject = stream;
       await liveVideoRef.current.play().catch(()=>{});
-      let durchlauf = 0;
-      const gelesen = {}; // Nummer -> wie oft und mit welchen Einstellungen
+      let vorher = ''; // kurze Codes zur Sicherheit zweimal lesen
       const tick = async () => {
         if (!liveStreamRef.current) return;
         const vid = liveVideoRef.current;
         if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-          const art = durchlauf % 3;
-          const result = await detectFromImage(vid, durchlauf++).catch(()=>null);
+          const result = await detectFromImage(vid).catch(()=>null);
           if (!liveStreamRef.current) return; // inzwischen abgebrochen
-          let sicher = false;
-          if (result) {
-            const g = gelesen[result.code] || (gelesen[result.code] = {n:0, arten:new Set()});
-            g.n++; g.arten.add(art);
-            // zweimal dieselbe Nummer; kurze (8-stellige) zusätzlich aus zwei Einstellungen
-            sicher = result.method === 'BarcodeDetector' || (g.n >= 2 && (result.code.length > 8 || g.arten.size >= 2));
-          }
+          const sicher = result && (result.code.length > 8 || result.method === 'BarcodeDetector' || result.code === vorher);
+          if (result) vorher = result.code;
           if (sicher) {
             stopLiveScan();
             setScanE('⏳ Produkt wird gesucht…');
@@ -2137,7 +2130,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
             return;
           }
         }
-        liveTimerRef.current = setTimeout(tick, Object.keys(gelesen).length ? 80 : 200);
+        liveTimerRef.current = setTimeout(tick, 60);
       };
       tick();
     } catch(err) {
@@ -2476,12 +2469,12 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
                 style={{width:'100%',height:'100%',objectFit:'cover',display:'block'}}/>
               {/* Zielrahmen */}
               <div style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'none'}}>
-                <div style={{width:'78%',height:140,border:`2px solid ${C.water}`,borderRadius:10,
+                <div style={{width:'78%',aspectRatio:'1/1',maxHeight:'70%',border:`2px solid ${C.water}`,borderRadius:10,
                   boxShadow:`0 0 0 2000px rgba(0,0,0,0.45)`}}/>
               </div>
             </div>
             <div style={{fontSize:13,color:'#fff',opacity:0.85,textAlign:'center'}}>
-              Barcode quer in den Rahmen halten, etwa 15 cm Abstand
+              Barcode in den Rahmen halten, Richtung egal, etwa 15 cm Abstand
             </div>
             <button onClick={stopLiveScan} style={{...ST.btn(C.water),maxWidth:320}}>Abbrechen</button>
             <button onClick={()=>{stopLiveScan(); setScanE('Barcode-Nummer unten eintippen 👇');}}
@@ -3336,7 +3329,7 @@ function ZyklusForm({ add, entries, initialData, onSave, onClose, onSaved }) {
   </>;
 }
 
-// ── Barcode-Erkennung: BarcodeDetector → Quagga2 ────────────────────────────
+// ── Barcode-Erkennung: BarcodeDetector → ZXing ────────────────────────────
 // Hilfsfunktion: Bild-Element auf Canvas zeichnen und ImageData zurückgeben
 function _imgToCanvas(imageEl) {
   const c = document.createElement('canvas');
@@ -3346,14 +3339,26 @@ function _imgToCanvas(imageEl) {
   return c;
 }
 
-// Prüfziffer von EAN-13, EAN-8 und UPC-A: verwirft falsch gelesene Nummern
-function pruefzifferOk(code) {
-  if (!/^(\d{8}|\d{12}|\d{13})$/.test(code)) return false;
-  const z = code.split('').map(Number).reverse();
-  return z.reduce((s,d,i) => s + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
+// ZXing (C++ als WebAssembly, liegt neben der App) wird erst beim ersten Scan geladen
+let zxingLaedt = null;
+function ladeZXing() {
+  if (!zxingLaedt) zxingLaedt = new Promise((ok, fehler) => {
+    const s = document.createElement('script');
+    s.src = 'zxing.js';
+    s.onload = () => {
+      window.ZXingWASM.prepareZXingModule({
+        overrides: { locateFile: (datei, pfad) => datei.endsWith('.wasm') ? 'zxing.wasm' : pfad + datei },
+        fireImmediately: true,
+      }).then(() => ok(window.ZXingWASM), fehler);
+    };
+    s.onerror = fehler;
+    document.head.appendChild(s);
+  }).catch(e => { zxingLaedt = null; throw e; });
+  return zxingLaedt;
 }
 
-async function detectFromImage(imageEl, durchlauf = 0) {
+let liveBild = 0; // Zähler der Videobilder
+async function detectFromImage(imageEl) {
   // Methode 1: native BarcodeDetector (Chrome Android, Safari 17.4+)
   if ('BarcodeDetector' in window) {
     try {
@@ -3367,40 +3372,35 @@ async function detectFromImage(imageEl, durchlauf = 0) {
     } catch(e) {}
   }
 
-  // Methode 2: Quagga (läuft auf allen Browsern inkl. iOS Safari)
-  if (typeof Quagga !== 'undefined') {
-    try {
-      const canvas = (imageEl instanceof HTMLCanvasElement)
-        ? imageEl
-        : _imgToCanvas(imageEl);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-      // Fotos: alle Einstellungen nacheinander. Live-Video: pro Bild eine, reihum (Tempo)
-      const versuche = [[800,true,'medium'],[800,false,'medium'],[1600,true,'large']];
-      let result = null;
-      for (const [size,locate,patchSize] of (imageEl instanceof HTMLImageElement ? versuche : [versuche[durchlauf % versuche.length]])) {
-        result = await new Promise((resolve) => {
-          Quagga.decodeSingle({
-            src: dataUrl,
-            numOfWorkers: 0,
-            inputStream: { size },
-            decoder: {
-              readers: ['ean_reader','ean_8_reader','upc_reader','upc_e_reader'],
-              multiple: false,
-            },
-            locate,
-            locator: { patchSize, halfSample: true },
-          }, (res) => resolve(res));
-        });
-        const c = result?.codeResult;
-        if (c?.code && (c.format === 'upc_e' || pruefzifferOk(c.code))) break;
-        result = null;
-      }
-      if (result?.codeResult?.code) {
-        return { code: result.codeResult.code, method: 'Quagga' };
-      }
-    } catch(e) {}
+  // Methode 2: ZXing (iPhone, Firefox, Desktop) — liest auch gedreht und auf dem Kopf
+  const zx = await ladeZXing();
+  const video = imageEl instanceof HTMLVideoElement;
+  const b = imageEl.videoWidth || imageEl.naturalWidth || imageEl.width;
+  const h = imageEl.videoHeight || imageEl.naturalHeight || imageEl.height;
+  // Große Handyfotos verkleinern, sonst wird es langsam
+  const f = video ? 1 : Math.min(1, 2000 / Math.max(b, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(b * f); c.height = Math.round(h * f);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  // Genau diagonal liest ZXing nicht: dann ein zweites Mal um 45° gedreht
+  const winkel = video ? [(liveBild++ % 3 === 2) ? 45 : 0] : [0, 45];
+  for (const grad of winkel) {
+    const bw = c.width, bh = c.height;
+    const d = grad ? Math.ceil((bw + bh) * Math.SQRT1_2) : 0;
+    const z = grad ? Object.assign(document.createElement('canvas'), {width:d, height:d}) : c;
+    const zc = grad ? z.getContext('2d', { willReadFrequently: true }) : ctx;
+    if (grad) {
+      zc.fillStyle = '#fff'; zc.fillRect(0, 0, d, d);
+      zc.translate(d/2, d/2); zc.rotate(grad * Math.PI / 180);
+      zc.drawImage(imageEl, -bw/2, -bh/2, bw, bh);
+    } else zc.drawImage(imageEl, 0, 0, bw, bh);
+    const treffer = await zx.readBarcodes(zc.getImageData(0, 0, z.width, z.height), {
+      formats: ['EAN13','EAN8','UPCA','UPCE'], tryHarder: true, tryRotate: true,
+      tryInvert: false, maxNumberOfSymbols: 1,
+    });
+    const r = treffer.find(t => t.text && t.isValid !== false);
+    if (r) return { code: r.text, method: 'ZXing' };
   }
-
   return null;
 }
 
@@ -5190,7 +5190,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v7.10' },
+        { label:'Version',          value: 'v7.11' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -7127,7 +7127,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.faint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v7.10</span>
+          <span>v7.11</span>
         </div>
       </header>
 
