@@ -135,7 +135,12 @@ const METRICS = {
 
 // ── Utils ─────────────────────────────────────────────────────────────────────
 const uid     = () => Math.random().toString(36).slice(2,9);
-const toDay   = () => new Date().toISOString().slice(0,10);
+// Datum in Ortszeit (toISOString wäre UTC und damit nachts noch „gestern“)
+const isoLocal = d => {
+  if (isNaN(d)) throw new RangeError('Ungültiges Datum');
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+};
+const toDay   = () => isoLocal(new Date());
 const fmtD    = d => { const [y,m,dd]=d.split('-'); return `${dd}.${m}.${y.slice(2)}`; };
 const calcBMI = (w,h) => h&&w ? +(w/((h/100)**2)).toFixed(1) : null;
 const avg     = arr => arr.length ? +(arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1) : null;
@@ -155,6 +160,16 @@ const store = {
   },
   set: (k,v) => { try{localStorage.setItem(k,JSON.stringify(v));}catch{ store.report('speichern'); } },
 };
+
+// Neuester Eintrag einer Liste desselben Tages (zuletzt erfasst)
+const latest = list => list.reduce((a,b)=>!a || (b.createdAt||0)>(a.createdAt||0) ? b : a, undefined);
+// Aktuelles Gewicht = jüngstes Datum, nicht zuletzt eingetippt
+const latestWeight = entries => {
+  const w = entries.filter(e=>e.type==='gewicht');
+  const day = w.reduce((m,e)=>e.date>m?e.date:m, '');
+  return latest(w.filter(e=>e.date===day))?.data.weight;
+};
+const byNewest = (a,b) => ((b.ts||0)-(a.ts||0)) || ((b.createdAt||0)-(a.createdAt||0));
 
 // ── Import zusammenführen ────────────────────────────────────────────────────
 // Gleicher Inhalt = gleicher Typ, Tag und Werte. Gezählt wird pro Vorkommen,
@@ -379,6 +394,28 @@ function calcNutrientFromGrams(per100, grams) {
 //   liq     — true wenn Flüssigkeit (ml statt g)
 //   per100  — Nährwerte pro 100g oder 100ml (Schätzwerte aus Referenztabellen)
 // ══════════════════════════════════════════════════════════════════════════════
+// Sicheres Parsen von Nährwerten (string ODER number)
+const pn = v => +(parseFloat(v)||0);
+
+// Online-Textsuche. Die alte Such-Adresse von Open Food Facts verlangt inzwischen ein Login.
+async function sucheProdukte(q, anzahl, signal) {
+  await new Promise(ok => setTimeout(ok, 300)); // nicht bei jedem Tastendruck anfragen
+  if (signal.aborted) return [];
+  const par = new URLSearchParams({ q: q.replace(/[^\p{L}\p{N} %.-]/gu,' ').trim(), langs:'de', page_size:String(anzahl),
+    sort_by:'-unique_scans_n', fields:'code,product_name,brands,nutriments,product_quantity_unit' });
+  const r = await fetch('https://search.openfoodfacts.org/search?'+par, { signal });
+  const json = await r.json();
+  return (json.hits||[])
+    .filter(p=>typeof p?.product_name==='string' && p.product_name.trim() && p.nutriments?.['energy-kcal_100g']!==undefined)
+    .map(p=>({
+      code:p.code||'', name:p.product_name.trim(),
+      brand:String([].concat(p.brands||[])[0]||'').split(',')[0].replace(/^[a-z]{2}:/,'').trim(),
+      isLiq:(p.product_quantity_unit||'').toLowerCase().includes('ml'),
+      kcal:Math.round(pn(p.nutriments['energy-kcal_100g'])),
+      nutriments:p.nutriments, pqu:p.product_quantity_unit||'',
+    }));
+}
+
 const LOCAL_FOOD_DB = [
   // ── FRÜHSTÜCK & GETREIDE ───────────────────────────────────────────────
   { n:'Haferflocken',          syn:['hafer','oat','porridge','overnight oats'],        cat:'Brot & Getreide', per100:{kcal:364,protein:13,carbs:58,sugar:1,fat:7,satFat:1.4,fiber:10,salt:0} },
@@ -962,11 +999,13 @@ function buildDailyMatrix(entries) {
     const row = ensure(e.date);
     switch(e.type) {
       case 'stimmung':
+        if (row.mood != null) break;   // Liste ist neueste-zuerst
         row.mood   = d.mood;
         row.energy = d.energy;
         row.stress = d.stress;
         break;
       case 'schlaf':
+        if (row.sleepHours != null) break;
         row.sleepHours   = d.hours;
         row.sleepQuality = d.quality;
         break;
@@ -989,7 +1028,7 @@ function buildDailyMatrix(entries) {
         row.heartRate = ((row.heartRate||0) * (row._herzN-1) + d.bpm) / row._herzN;
         break;
       case 'gewicht':
-        row.weight = d.weight;
+        if (row.weight == null) row.weight = d.weight;
         break;
     }
   });
@@ -1642,6 +1681,10 @@ function RechtlichesPanel({ onClose }) {
   );
 }
 
+// Vorbelegtes Datum für neue Einträge (im Journal der gewählte Tag)
+const NewDateContext = React.createContext(null);
+const useNewDate = () => useState(React.useContext(NewDateContext) || toDay());
+
 // ── DatePicker Feld (nur für neue Einträge) ───────────────────────────────────
 function DatePickerField({ value, onChange }) {
   return (
@@ -1653,10 +1696,29 @@ function DatePickerField({ value, onChange }) {
   );
 }
 
+// ── Plausibilitätsprüfung ────────────────────────────────────────────────────
+// felder: [Name, Wert, Minimum, Maximum]; leere Felder werden übersprungen
+const pruefe = felder => {
+  for (const [name,v,min,max] of felder) {
+    if (v===''||v==null) continue;
+    const n = +v;
+    if (!Number.isFinite(n) || n<min || n>max)
+      return `${name}: bitte einen Wert zwischen ${min.toLocaleString('de-DE')} und ${max.toLocaleString('de-DE')} eingeben.`;
+  }
+  return '';
+};
+function usePruefung() {
+  const [fehler,setFehler] = useState('');
+  const ok = (felder, zusatz='') => { const m = pruefe(felder) || zusatz; setFehler(m); return !m; };
+  const meldung = fehler ? <div role="alert" style={{fontSize:12,color:C.danger,margin:'0 0 10px'}}>{fehler}</div> : null;
+  return [ok, meldung];
+}
+
 // ── Forms ─────────────────────────────────────────────────────────────────────
 function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const [w,setW]=useState(initialData?String(initialData.weight):''); const [fat,setFat]=useState(initialData&&initialData.fat!=null?String(initialData.fat):''); const [note,setN]=useState(initialData?initialData.note||'':'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('gewicht');
   const b  = w ? calcBMI(+w,settings.height) : null;
   const bl = b ? (b<18.5?'Untergewicht':b<25?'Normalgewicht':b<30?'Übergewicht':'Adipositas') : '';
@@ -1675,16 +1737,27 @@ function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, o
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)} />
     <div style={{fontSize:11,color:C.muted,marginBottom:14}}>Körpergröße: {settings.height} cm</div>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
-    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; const d={weight:+w,fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
+    {meldung}
+    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; if(!ok([['Gewicht (kg)',w,20,400],['Körperfett (%)',fat,2,75]]))return; const d={weight:+w,fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
   </>;
 }
 
+const MET_MAP = {'Laufen':9.8,'Gym':5,'Radfahren':7.5,'Schwimmen':8,'Yoga':3,'HIIT':12,'Wandern':5.5,'Sonstiges':5};
+const sportFaktor = i => [0.75,0.88,1,1.15,1.3][i-1]||1;
+const schaetzeKcal = (art,min,int,kg) => Math.round((MET_MAP[art]||5) * sportFaktor(int) * kg * (min/60));
+
 function SportForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved, lastWeight }) {
+  const [ok,meldung]=usePruefung();
   const types=['Laufen','Gym','Radfahren','Schwimmen','Yoga','HIIT','Wandern','Sonstiges'];
   const intL=['Sehr leicht','Leicht','Mittel','Hart','Maximal'];
   const [st,setSt]=useState(initialData?initialData.sportType:'Laufen'); const [dur,setDur]=useState(initialData?String(initialData.duration):'');
-  const [int,setInt]=useState(initialData?initialData.intensity:3); const [cal,setCal]=useState(initialData&&initialData.calories!=null?String(initialData.calories):''); const [note,setN]=useState(initialData?initialData.note||'':'');
-  const [date,setDate]=useState(toDay());
+  const [int,setInt]=useState(initialData?initialData.intensity:3);
+  const kg = initialData?.kcalKg || lastWeight || 75;
+  // Geschätzte Werte bleiben beim Bearbeiten leer und werden neu berechnet
+  const warSchaetzung = initialData && (initialData.kcalAuto ?? [75,lastWeight].some(w=>
+    w && schaetzeKcal(initialData.sportType, initialData.duration, initialData.intensity, w)===initialData.calories));
+  const [cal,setCal]=useState(initialData&&initialData.calories!=null&&!warSchaetzung?String(initialData.calories):''); const [note,setN]=useState(initialData?initialData.note||'':'');
+  const [date,setDate]=useNewDate();
   const tip = useTip('sport');
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -1707,29 +1780,24 @@ function SportForm({ add, initialData, onSave, onClose, dismissed, onDismiss, on
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
     {/* Auto-Schätzung nur anzeigen wenn kein manueller Wert */}
     {dur && !cal && (()=>{
-      const MET_MAP={'Laufen':9.8,'Gym':5,'Radfahren':7.5,'Schwimmen':8,'Yoga':3,'HIIT':12,'Wandern':5.5,'Sonstiges':5};
-      const met = MET_MAP[st]||5;
-      const intFactor = [0.75,0.88,1,1.15,1.3][int-1]||1;
-      const kg = lastWeight||75;
-      const est = Math.round(met * intFactor * kg * (+dur/60));
+      const est = schaetzeKcal(st, +dur, int, kg);
       return <div style={{fontSize:11,color:C.sport,marginBottom:8,padding:'7px 10px',
         background:`${C.sport}10`,borderRadius:7,border:`1px solid ${C.sport}25`}}>
         Schätzung: <strong>{est} kcal</strong> verbrannt
-        <span style={{color:C.muted}}> · {Math.round(kg)}kg × {Math.round(met*intFactor*10)/10} MET × {dur}min</span>
+        <span style={{color:C.muted}}> · {Math.round(kg)}kg × {Math.round((MET_MAP[st]||5)*sportFaktor(int)*10)/10} MET × {dur}min</span>
         <button onClick={()=>setCal(String(est))} style={{marginLeft:8,fontSize:10,color:C.sport,
           background:'none',border:`1px solid ${C.sport}50`,borderRadius:5,padding:'2px 8px',cursor:'pointer'}}>
           Übernehmen
         </button>
       </div>;
     })()}
+    {meldung}
     <button style={ST.btn(C.sport)} onClick={()=>{
       if(!dur)return;
-      const MET_MAP={'Laufen':9.8,'Gym':5,'Radfahren':7.5,'Schwimmen':8,'Yoga':3,'HIIT':12,'Wandern':5.5,'Sonstiges':5};
-      const met = MET_MAP[st]||5;
-      const intFactor = [0.75,0.88,1,1.15,1.3][int-1]||1;
-      const kg = lastWeight||75;
-      const autoKcal = cal ? +cal : Math.round(met * intFactor * kg * (+dur/60));
-      const d={sportType:st,duration:+dur,intensity:int,calories:autoKcal,note};
+      if(!ok([['Dauer (Minuten)',dur,1,1440],['Kalorien',cal,0,10000]])) return;
+      const est = schaetzeKcal(st, +dur, int, kg);
+      const d={sportType:st,duration:+dur,intensity:int,calories:cal?+cal:est,note,
+        kcalAuto:!cal || +cal===est, kcalKg:kg};
       if(onSave){onSave(d);}else{add('sport',d,date);onSaved?.('Sport',C.sport);}
     }}>Speichern</button>
   </>;
@@ -1738,7 +1806,7 @@ function SportForm({ add, initialData, onSave, onClose, dismissed, onDismiss, on
 function StimmungForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
   const [mood,setM]=useState(initialData?initialData.mood:7); const [energy,setE]=useState(initialData?initialData.energy:7);
   const [stress,setS]=useState(initialData?initialData.stress:3); const [note,setN]=useState(initialData?initialData.note||'':'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('stimmung');
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -1806,7 +1874,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
   };
 
   const [tab,      setTab]  = useState(initTab);
-  const [date,     setDate] = useState(toDay());
+  const [date,     setDate] = useNewDate();
   const [mealTag,  setMT]   = useState(initialData?.mealTag||'');
 
   // ── Rezepte ──────────────────────────────────────────────────────────────
@@ -1835,19 +1903,9 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
     try {
       const ctrl = new AbortController(); rezAbortRef.current = ctrl;
       const timer = setTimeout(()=>{ try{ctrl.abort();}catch(e){} }, 8000);
-      const url = `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q.trim())}&action=process&json=1&page_size=15&sort_by=unique_scans_n&fields=code,product_name,brands,nutriments,product_quantity_unit`;
-      const r = await fetch(url, { signal: ctrl.signal });
+      const remote = await sucheProdukte(q, 15, ctrl.signal);
       clearTimeout(timer);
-      if (ctrl.signal.aborted) return;
-      const json = await r.json();
-      const remote = (json.products||[]).filter(p=>p?.product_name?.trim()).map(p=>({
-        code:p.code||'', name:p.product_name.trim(),
-        brand:(p.brands||'').split(',')[0].trim(),
-        isLiq:(p.product_quantity_unit||'').toLowerCase().includes('ml'),
-        kcal:Math.round(pn((p.nutriments||{})['energy-kcal_100g'])),
-        nutriments:p.nutriments||{},
-      }));
-      if (!ctrl.signal.aborted) setRezResults(remote.slice(0,15));
+      if (!ctrl.signal.aborted) setRezResults(remote);
     } catch(err) {}
     finally { setRezLoading(false); }
   };
@@ -2118,19 +2176,9 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const timer = setTimeout(()=>{ try{ctrl.abort();}catch(e){} }, 8000);
-      const url = `https://de.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q.trim())}&action=process&json=1&page_size=20&sort_by=unique_scans_n&fields=code,product_name,brands,nutriments,product_quantity_unit`;
-      const r = await fetch(url, { signal: ctrl.signal });
+      const remote = await sucheProdukte(q, 20, ctrl.signal);
       clearTimeout(timer);
-      if (ctrl.signal.aborted) return;
-      const json = await r.json();
-      const remote = (json.products||[]).filter(p=>p?.product_name?.trim()).map(p=>({
-        code:p.code||'', name:p.product_name.trim(),
-        brand:(p.brands||'').split(',')[0].trim(),
-        isLiq:(p.product_quantity_unit||'').toLowerCase().includes('ml'),
-        kcal:Math.round(pn((p.nutriments||{})['energy-kcal_100g'])),
-        nutriments:p.nutriments||{}, pqu:p.product_quantity_unit||'',
-      }));
-      if (!ctrl.signal.aborted) setRes(remote.slice(0,20));
+      if (!ctrl.signal.aborted) setRes(remote);
     } catch(err) { /* AbortError oder Netzwerkfehler */ }
     finally { setLoad(false); }
   };
@@ -2242,17 +2290,27 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
   };
 
   // ── Speichern ──────────────────────────────────────────────────────────────
+  const [ok,meldung] = usePruefung();
   const showToast = name => {
     setAddedMsg(name);
     setTimeout(() => setAddedMsg(''), 3000);
   };
   const saveProduct = () => {
     if (!selProd || !N) return;
+    if (!ok([['Menge',qty,1,5000]])) return;
     const d = { mealTag, water:selProd.isLiq?(+qty||0):0,
       calories:N.kcal, protein:N.protein, carbs:N.carbs, sugar:N.sugar,
       fat:N.fat, satFat:N.satFat, fiber:N.fiber, salt:N.salt,
       productName:selProd.name, brand:selProd.brand,
       quantity:+qty, unit, barcode:'', note:'' };
+    // Beim Bearbeiten desselben Produkts Zutaten, Barcode usw. behalten
+    if (initialData && initialData.productName===selProd.name) {
+      d.note = initialData.note||''; d.barcode = initialData.barcode||'';
+      if (initialData.mealQ!=null) d.mealQ = initialData.mealQ;
+      if (initialData.portionLabel && +qty===initialData.quantity) {
+        d.portionLabel = initialData.portionLabel; d.portionG = initialData.portionG;
+      }
+    }
     onSave ? onSave(d) : add('ernaehrung', d, date);
     if (!onSave) {
       // Kontext beibehalten: Suche offen lassen für direkt nächstes Produkt
@@ -2264,10 +2322,13 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
     }
   };
   const saveWasser = () => {
+    if (!ok([['Kalorien',cal,0,10000],['Wasser (ml)',water,0,10000]])) return;
     const d = { mealTag, water, mealQ, calories:cal?+cal:null, note, productName:null, brand:'' };
     onSave ? onSave(d) : add('ernaehrung', d, date);
   };
   const saveManuell = () => {
+    if (!ok([['Menge',mQty,1,5000],['Kalorien je 100 g',mKcal,0,900],['Eiweiß',mProt,0,100],['Kohlenhydrate',mCarb,0,100],
+      ['Zucker',mSugar,0,100],['Fett',mFat,0,100],['Gesättigte Fettsäuren',mSatFat,0,100],['Ballaststoffe',mFiber,0,100],['Salz',mSalt,0,100]])) return;
     const q = Math.max(+mQty||1,1);
     const p = (v,d=1) => +((+v||0)*q/100).toFixed(d);
     const d = { mealTag, water:mUnit==='ml'?q:0,
@@ -2574,6 +2635,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
         )}
 
         {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
+        {meldung}
         <button style={ST.btn(C.water)} onClick={saveProduct}>Eintragen</button>
       </>}
     </>}
@@ -2857,6 +2919,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       <label style={ST.lbl}>Notiz</label>
       <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setNote(e.target.value)}/>
       {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
+      {meldung}
       <button style={ST.btn(C.water)} onClick={saveWasser}>Speichern</button>
     </>}
 
@@ -2895,6 +2958,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       <label style={ST.lbl}>Notiz</label>
       <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setNote(e.target.value)}/>
       {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
+      {meldung}
       <button style={ST.btn(C.water)} onClick={saveManuell}>Eintragen</button>
     </>}
   </>;
@@ -2904,7 +2968,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
 function SchlafForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
   const [hours,setH]=useState(initialData?initialData.hours:7.5); const [quality,setQ]=useState(initialData?initialData.quality:3); const [note,setN]=useState(initialData?initialData.note||'':'');
   const qualLabel=['Sehr schlecht','Schlecht','Ok','Gut','Sehr gut'];
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('schlaf');
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -2923,8 +2987,9 @@ function SchlafForm({ add, initialData, onSave, onClose, dismissed, onDismiss, o
 }
 
 function SchrittForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const [steps,setS]=useState(initialData?String(initialData.steps):''); const [note,setN]=useState(initialData?initialData.note||'':'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('schritte');
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -2936,7 +3001,8 @@ function SchrittForm({ add, initialData, onSave, onClose, dismissed, onDismiss, 
     <label style={ST.lbl}>Notiz</label>
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)} />
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
-    <button style={ST.btn(C.steps,'#EAE0D0')} onClick={()=>{ if(!steps)return; const d={steps:+steps,note}; if(onSave){onSave(d);}else{add('schritte',d,date);onSaved?.('Schritte',C.steps);} }}>Speichern</button>
+    {meldung}
+    <button style={ST.btn(C.steps,'#EAE0D0')} onClick={()=>{ if(!steps)return; if(!ok([['Schritte',steps,0,100000]]))return; const d={steps:+steps,note}; if(onSave){onSave(d);}else{add('schritte',d,date);onSaved?.('Schritte',C.steps);} }}>Speichern</button>
   </>;
 }
 
@@ -2951,11 +3017,12 @@ function classifyHR(bpm) {
   return             {label:'Tachykardie',       color:'#B87060'};
 }
 function HerzForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const ctx=['Ruhe','Nach Sport','Aufwachen','Sonstiges'];
   const [bpm,setBpm]=useState(initialData?String(initialData.bpm):'');
   const [context,setCtx]=useState(initialData?.context||'Ruhe');
   const [note,setN]=useState(initialData?.note||'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('herz');
   const cls=bpm?classifyHR(+bpm):null;
   return <>
@@ -2973,7 +3040,8 @@ function HerzForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onS
     <label style={ST.lbl}>Notiz</label>
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)}/>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
-    <button style={ST.btn(C.heart)} onClick={()=>{if(!bpm)return;const d={bpm:+bpm,context,category:cls?.label||'',note};if(onSave){onSave(d);}else{add('herz',d,date);onSaved?.('Herzfrequenz',C.heart);}}}>Speichern</button>
+    {meldung}
+    <button style={ST.btn(C.heart)} onClick={()=>{if(!bpm)return;if(!ok([['Puls (bpm)',bpm,25,250]]))return;const d={bpm:+bpm,context,category:cls?.label||'',note};if(onSave){onSave(d);}else{add('herz',d,date);onSaved?.('Herzfrequenz',C.heart);}}}>Speichern</button>
   </>;
 }
 
@@ -2987,11 +3055,12 @@ function classifyBP(sys,dia) {
   return                      {label:'Hypertonie Grad 3',color:'#B87060'};
 }
 function BlutdruckForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const [sys,setSys]=useState(initialData?String(initialData.sys):'');
   const [dia,setDia]=useState(initialData?String(initialData.dia):'');
   const [pulse,setPulse]=useState(initialData?.pulse?String(initialData.pulse):'');
   const [note,setN]=useState(initialData?.note||'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const tip = useTip('blutdruck');
   const cls=(sys&&dia)?classifyBP(+sys,+dia):null;
   return <>
@@ -3017,18 +3086,20 @@ function BlutdruckForm({ add, initialData, onSave, onClose, dismissed, onDismiss
     <label style={ST.lbl}>Notiz</label>
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)}/>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
-    <button style={ST.btn(C.bp)} onClick={()=>{if(!sys||!dia)return;const d={sys:+sys,dia:+dia,pulse:pulse?+pulse:null,classification:cls?.label||'',note};if(onSave){onSave(d);}else{add('blutdruck',d,date);onSaved?.('Blutdruck',C.bp);}}}>Speichern</button>
+    {meldung}
+    <button style={ST.btn(C.bp)} onClick={()=>{if(!sys||!dia)return;if(!ok([['Systolisch',sys,50,260],['Diastolisch',dia,30,180],['Puls',pulse,25,250]], +sys<=+dia?'Der obere Wert muss höher sein als der untere.':''))return;const d={sys:+sys,dia:+dia,pulse:pulse?+pulse:null,classification:cls?.label||'',note};if(onSave){onSave(d);}else{add('blutdruck',d,date);onSaved?.('Blutdruck',C.bp);}}}>Speichern</button>
   </>;
 }
 
 // ── KoerpermassForm ────────────────────────────────────────────────────────────
 function KoerpermassForm({ add, initialData, onSave, onClose, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const [taille,setT]=useState(initialData?String(initialData.taille||''):'');
   const [hufte,setH]=useState(initialData?String(initialData.hufte||''):'');
   const [brust,setBr]=useState(initialData?String(initialData.brust||''):'');
   const [arm,setAr]=useState(initialData?String(initialData.arm||''):'');
   const [note,setN]=useState(initialData?.note||'');
-  const [date,setDate]=useState(toDay());
+  const [date,setDate]=useNewDate();
   const whr=(taille&&hufte)?+(+taille/+hufte).toFixed(2):null;
   const whrLabel=whr?(whr<0.85?'Gut':'Erhöhtes Risiko'):null;
   return <>
@@ -3045,8 +3116,10 @@ function KoerpermassForm({ add, initialData, onSave, onClose, onSaved }) {
     <label style={ST.lbl}>Notiz</label>
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)}/>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
+    {meldung}
     <button style={ST.btn(C.mass,'#EAE0D0')} onClick={()=>{
       if(!taille&&!hufte&&!brust&&!arm)return;
+      if(!ok([['Taille (cm)',taille,30,300],['Hüfte (cm)',hufte,30,300],['Brust (cm)',brust,30,300],['Arm (cm)',arm,10,100]]))return;
       const d={taille:taille?+taille:null,hufte:hufte?+hufte:null,brust:brust?+brust:null,arm:arm?+arm:null,whr,note};
       if(onSave){onSave(d);}else{add('koerpermass',d,date);onSaved?.('Körpermaße',C.mass);}
     }}>Speichern</button>
@@ -3105,7 +3178,7 @@ function berechneZyklusTag(entries, datum) {
   for (let i = 0; i < zyklusEs.length; i++) {
     const e = zyklusEs[i];
     // Ist dies Zyklusstart? → Kein Blutungseintrag am Vortag
-    const vortagStr = new Date(new Date(e.date+'T12:00:00').getTime() - 864e5).toISOString().slice(0,10);
+    const vortagStr = isoLocal(new Date(new Date(e.date+'T12:00:00').getTime() - 864e5));
     const hatVortag = zyklusEs.some(x => x.date === vortagStr && x.data.blutung > 0);
     if (!hatVortag) { letzterBeginn = e.date; break; }
   }
@@ -3115,6 +3188,7 @@ function berechneZyklusTag(entries, datum) {
 }
 
 function ZyklusForm({ add, entries, initialData, onSave, onClose, onSaved }) {
+  const [ok,meldung]=usePruefung();
   const init = initialData?.data || {};
   const [phase,   setPhase]   = useState(init.phase   || null);
   const [blutung, setBlutung] = useState(init.blutung ?? 0);
@@ -3123,14 +3197,19 @@ function ZyklusForm({ add, entries, initialData, onSave, onClose, onSaved }) {
   const [zervix,  setZervix]  = useState(init.zervix  || null);
   const [symptome,setSym]     = useState(init.symptome || []);
   const [note,    setNote]    = useState(init.note     || '');
-  const [date,    setDate]    = useState(toDay());
+  const [date,    setDate]    = useNewDate();
 
   const toggleSym = (s) => setSym(prev =>
     prev.includes(s) ? prev.filter(x=>x!==s) : [...prev, s]
   );
 
   const save = () => {
-    const zyklusTag = berechneZyklusTag(entries||[], date);
+    if(!ok([['Basaltemperatur (°C)',bbt,34,42]]))return;
+    // Beim Bearbeiten zählt der Tag des Eintrags, nicht heute. Der gerade
+    // gespeicherte Stand zählt mit (sonst ist Tag 1 einer neuen Periode falsch).
+    const day  = initialData?.date || date;
+    const rest = (entries||[]).filter(e=>!initialData || e.id!==initialData.id);
+    const zyklusTag = berechneZyklusTag([...rest, {type:'zyklus', date:day, data:{blutung}}], day);
     const d = {
       phase, blutung, bbt: bbt ? +bbt : null,
       lh_test: lhTest, zervix, symptome, zyklusTag,
@@ -3222,6 +3301,7 @@ function ZyklusForm({ add, entries, initialData, onSave, onClose, onSaved }) {
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setNote(e.target.value)}/>
 
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
+    {meldung}
     <button style={ST.btn(C.zyklus)} onClick={save}>Speichern</button>
   </>;
 }
@@ -3257,19 +3337,25 @@ async function detectFromImage(imageEl) {
         ? imageEl
         : _imgToCanvas(imageEl);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-      const result = await new Promise((resolve) => {
-        Quagga.decodeSingle({
-          src: dataUrl,
-          numOfWorkers: 0,
-          inputStream: { size: 800 },
-          decoder: {
-            readers: ['ean_reader','ean_8_reader','upc_reader','upc_e_reader','code_128_reader','code_39_reader'],
-            multiple: false,
-          },
-          locate: true,
-          locator: { patchSize: 'medium', halfSample: true },
-        }, (res) => resolve(res));
-      });
+      // Fotos in mehreren Einstellungen probieren, Live-Video nur in der ersten (Tempo)
+      const versuche = [[800,true,'medium'],[1600,true,'large'],[800,false,'medium']];
+      let result = null;
+      for (const [size,locate,patchSize] of (imageEl instanceof HTMLImageElement ? versuche : versuche.slice(0,1))) {
+        result = await new Promise((resolve) => {
+          Quagga.decodeSingle({
+            src: dataUrl,
+            numOfWorkers: 0,
+            inputStream: { size },
+            decoder: {
+              readers: ['ean_reader','ean_8_reader','upc_reader','upc_e_reader','code_128_reader','code_39_reader'],
+              multiple: false,
+            },
+            locate,
+            locator: { patchSize, halfSample: true },
+          }, (res) => resolve(res));
+        });
+        if (result?.codeResult?.code) break;
+      }
       if (result?.codeResult?.code) {
         return { code: result.codeResult.code, method: 'Quagga' };
       }
@@ -3683,7 +3769,7 @@ function HealthImport({ onImport, settings }) {
       if(ln.includes('body weight') || ln.includes('weight.json') || ln.includes('bmi.json')) {
         const d=tryParse(content); if(!d||!d.Data) return;
         d.Data.forEach(r=>{ try{
-          const date=new Date(parseInt(r['Start time']||r.startTime)).toISOString().slice(0,10);
+          const date=isoLocal(new Date(parseInt(r['Start time']||r.startTime)));
           const kg=parseFloat(r['Weight (kg)']||r.value||0);
           if(!isNaN(kg)&&kg>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:+(kg.toFixed(1)),fat:null,bmi:calcBMI(kg,settings.height),note:'Google Fit'}});gw++;}
         }catch(e){errors.push('Google Gewicht: '+e.message);}});
@@ -3692,7 +3778,7 @@ function HealthImport({ onImport, settings }) {
       else if(ln.includes('daily activity') || ln.includes('step count')) {
         const d=tryParse(content); if(!d) return;
         (d.bucket||d.Data||[]).forEach(r=>{ try{
-          const date=new Date(parseInt(r.startTimeMillis||r['Start time']||0)).toISOString().slice(0,10);
+          const date=isoLocal(new Date(parseInt(r.startTimeMillis||r['Start time']||0)));
           let steps=0;
           (r.dataset||[]).forEach(ds=>(ds.point||[]).forEach(p=>(p.value||[]).forEach(v=>{steps+=v.intVal||0;})));
           if(!steps) steps=parseInt(r['Step count']||r.steps||0);
@@ -3703,7 +3789,7 @@ function HealthImport({ onImport, settings }) {
       else if(ln.includes('activity') && !ln.includes('daily')) {
         const d=tryParse(content); if(!d) return;
         (d.session||d.Data||[]).forEach(r=>{ try{
-          const date=new Date(parseInt(r.startTimeMillis||r['Start time']||0)).toISOString().slice(0,10);
+          const date=isoLocal(new Date(parseInt(r.startTimeMillis||r['Start time']||0)));
           const dur=Math.round((parseInt(r.endTimeMillis||r['End time']||0)-parseInt(r.startTimeMillis||r['Start time']||0))/60000);
           if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:'Sonstiges',duration:dur,intensity:3,calories:null,note:'Google Fit'}});sp++;}
         }catch(e){errors.push('Google Sport: '+e.message);}});
@@ -3712,7 +3798,7 @@ function HealthImport({ onImport, settings }) {
       else if(ln.includes('sleep')) {
         const d=tryParse(content); if(!d) return;
         (d.session||d.Data||[]).forEach(r=>{ try{
-          const date=new Date(parseInt(r.startTimeMillis||r['Start time']||0)).toISOString().slice(0,10);
+          const date=isoLocal(new Date(parseInt(r.startTimeMillis||r['Start time']||0)));
           const dur=(parseInt(r.endTimeMillis||r['End time']||0)-parseInt(r.startTimeMillis||r['Start time']||0))/3600000;
           if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',data:{hours:+(dur.toFixed(1)),quality:3,note:'Google Fit'}});sl++;}
         }catch(e){errors.push('Google Schlaf: '+e.message);}});
@@ -4908,7 +4994,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
   const d = (key, fallback='') => editSec ? (draft[key] ?? settings[key] ?? fallback) : (settings[key] ?? fallback);
 
   // ── Kategorie-Definitionen ─────────────────────────────────────────────────
-  const lastWeight = entries.filter(e=>e.type==='gewicht').at(0)?.data.weight;
+  const lastWeight = latestWeight(entries);
   const totalEntries = entries.length;
   const trackingDays = new Set(entries.map(e=>e.date)).size;
 
@@ -5065,7 +5151,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v7.8' },
+        { label:'Version',          value: 'v7.9' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5489,6 +5575,15 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
   );
 }
 
+// Komponenten, die innerhalb einer anderen definiert sind, behalten so ihre
+// Identität. Sonst baut React sie bei jeder Änderung neu auf und alle
+// Eingaben darin gehen verloren.
+function useStable(render) {
+  const ref = useRef(render);
+  ref.current = render;
+  return useState(() => props => ref.current(props))[0];
+}
+
 // ── Main App ──────────────────────────────────────────────────────────────────
 function App() {
   const [tab,setTab]           = useState('dashboard');
@@ -5516,7 +5611,7 @@ function App() {
   // Sport-Formular gebraucht (fehlte hier bisher → ReferenceError beim
   // Öffnen von "Sport" in der Eingabe, da lastWeight nur lokal in
   // ProfilePanel existierte)
-  const lastWeight = entries.filter(e=>e.type==='gewicht').at(0)?.data.weight;
+  const lastWeight = latestWeight(entries);
 
   // Akzentfarbe aus Settings übernehmen (mutiert C vor jedem Render)
   C.accent = settings.accentColor || '#C8B89A';
@@ -5561,7 +5656,7 @@ function App() {
       if(!prev) return null;
       clearTimeout(prev.timer);
       // Eintrag wieder einfügen, sortiert nach ts
-      setEntries(es=>[...es, prev.entry].sort((a,b)=>(b.ts||0)-(a.ts||0)));
+      setEntries(es=>[...es, prev.entry].sort(byNewest));
       return null;
     });
   },[]);
@@ -5573,7 +5668,7 @@ function App() {
 
   const importHealth = useCallback((newEntries, backup)=>{
     const added = mergeImport(entries, newEntries, !!backup);
-    setEntries(prev=>[...added,...prev].sort((a,b)=>b.ts-a.ts));
+    setEntries(prev=>[...added,...prev].sort(byNewest));
     if (backup) {
       if (backup.settings) setSettings(prev=>({...prev,...backup.settings}));
       const have = store.get('hl_rezepte')||[];
@@ -5587,21 +5682,30 @@ function App() {
     setTimeout(()=>setImportInfo(null),6000);
   },[entries]);
 
+  // Tageswechsel bei offener App bemerken
+  const [today,setToday] = useState(toDay);
+  useEffect(()=>{
+    const check = () => setToday(toDay());
+    const timer = setInterval(check, 30000);
+    document.addEventListener('visibilitychange', check);
+    return ()=>{ clearInterval(timer); document.removeEventListener('visibilitychange', check); };
+  },[]);
+
   // Today aggregates
-  const todayEs  = useMemo(()=>entries.filter(e=>e.date===toDay()),[entries]);
-  const todayW   = todayEs.find(e=>e.type==='gewicht')?.data.weight;
+  const todayEs  = useMemo(()=>entries.filter(e=>e.date===today),[entries,today]);
+  const todayW   = latest(todayEs.filter(e=>e.type==='gewicht'))?.data.weight;
   const todayS   = todayEs.filter(e=>e.type==='sport').reduce((s,e)=>s+(e.data.duration||0),0);
-  const todayM   = todayEs.find(e=>e.type==='stimmung')?.data.mood;
+  const todayM   = latest(todayEs.filter(e=>e.type==='stimmung'))?.data.mood;
   const todayWtr = todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.water||0),0);
-  const todaySl  = todayEs.find(e=>e.type==='schlaf')?.data.hours;
+  const todaySl  = latest(todayEs.filter(e=>e.type==='schlaf'))?.data.hours;
   const todayKcal = todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.calories||0),0);
   const todayProt = todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.protein||0),0);
   const todayCarb = todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.carbs||0),0);
   const todayFat  = todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.fat||0),0);
   const todayFiber= todayEs.filter(e=>e.type==='ernaehrung').reduce((s,e)=>s+(e.data.fiber||0),0);
   const todaySteps= todayEs.filter(e=>e.type==='schritte').reduce((s,e)=>s+(e.data.steps||0),0);
-  const todayHerz = todayEs.filter(e=>e.type==='herz').at(-1)?.data.bpm;
-  const todayBP   = todayEs.filter(e=>e.type==='blutdruck').at(-1)?.data;
+  const todayHerz = latest(todayEs.filter(e=>e.type==='herz'))?.data.bpm;
+  const todayBP   = latest(todayEs.filter(e=>e.type==='blutdruck'))?.data;
   // Verbrannte Kalorien durch Sport heute (nur wenn im Sport-Eintrag eingetragen)
   const todaySportKcal = todayEs.filter(e=>e.type==='sport').reduce((s,e)=>s+(e.data.calories||0),0);
   // Effektives Kalorienziel: Grundziel + Sport-Bonus
@@ -5619,7 +5723,7 @@ function App() {
     entries.forEach(e=>{
       // Nur Einträge mit createdAt zählen — importierte/rückdatierte ohne createdAt nie
       if (!e.createdAt) return;
-      const createdDay = new Date(e.createdAt).toISOString().slice(0,10);
+      const createdDay = isoLocal(new Date(e.createdAt));
       if (createdDay === e.date) legitDates.add(e.date);
     });
 
@@ -5632,7 +5736,7 @@ function App() {
 
     let count = 0;
     while (true) {
-      const ds = d.toISOString().slice(0,10);
+      const ds = isoLocal(d);
       if (legitDates.has(ds)) {
         count++;
       } else if (save.savedDate === ds) {
@@ -5645,19 +5749,19 @@ function App() {
 
     // Ist die Streak gerade in Gefahr?
     const yest = new Date(today+'T12:00:00'); yest.setDate(yest.getDate()-1);
-    const yesterdayStr = yest.toISOString().slice(0,10);
+    const yesterdayStr = isoLocal(yest);
     const atRisk = !todayTracked
       && !legitDates.has(yesterdayStr)
       && save.savedDate !== yesterdayStr
       && count > 0;
 
     return { count, atRisk, saveAvailable: save.available && !save.savedDate, todayTracked };
-  }, [entries, settings.streakSave]);
+  }, [entries, settings.streakSave, today]);
 
   // Shield einsetzen — rettet den gestrigen Tag
   const useStreakSave = useCallback(()=>{
     const yest = new Date(); yest.setDate(yest.getDate()-1);
-    const yesterdayStr = yest.toISOString().slice(0,10);
+    const yesterdayStr = isoLocal(yest);
     setSettings(s=>({...s, streakSave:{ available:false, savedDate:yesterdayStr }}));
   },[]);
 
@@ -6111,6 +6215,7 @@ function App() {
   function Eingabe() {
     // Local height state — onBlur to avoid re-render on each keystroke
     const [heightVal,setHV] = useState(String(settings.height));
+    useEffect(()=>{ setHV(String(settings.height)); },[settings.height]);
     return <>
       <div style={ST.secttl}>Kategorie</div>
       <div style={ST.grid2}>
@@ -6223,26 +6328,22 @@ function App() {
       const col  = opts.color || CHART_DEFS.find(d=>d.id===id)?.color || C.accent;
       const cType = opts.type; // null = default, or 'line'/'bar'/'area'
 
-      const CC = (props) => (
-        <ChartCard {...props} chartId={id} chartOpts={opts}
-          onOptsChange={patch=>setOpts(id,patch)}
-          avgVal={props.avgVal}/>
-      );
+      const cc = { chartId:id, chartOpts:opts, onOptsChange:patch=>setOpts(id,patch) };
 
       switch(id) {
         case 'gewicht': {
           const avV = wAvg;
           const ds = withAvg([{label:'Gewicht (kg)',data:gwE.map(e=>e.data.weight),color:col,fill:cType==='area'}], opts.showAvg?avV:null, col);
-          return <CC key="gewicht" title="Gewichtsverlauf (kg)" color={col} empty={!gwE.length} stat={wAvg?`Ø ${wAvg} kg`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="gewicht" title="Gewichtsverlauf (kg)" color={col} empty={!gwE.length} stat={wAvg?`Ø ${wAvg} kg`:null} avgVal={avV}>
             <CJSChart type={cType||'line'} height={170} labels={gwE.map(e=>fmtD(e.date))} datasets={ds}/>
-          </CC>;
+          </ChartCard>;
         }
         case 'sport': {
           const avV = sSum ? Math.round(sSum/spE.length) : null;
           const ds = withAvg([{label:'Dauer (min)',data:spE.map(e=>e.min),color:col}], opts.showAvg?avV:null, col);
-          return <CC key="sport" title="Sportaktivität (Minuten)" color={col} empty={!spE.length} stat={sSum?`${sSum} min`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="sport" title="Sportaktivität (Minuten)" color={col} empty={!spE.length} stat={sSum?`${sSum} min`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={spE.map(e=>fmtD(e.date))} datasets={ds}/>
-          </CC>;
+          </ChartCard>;
         }
         case 'stimmung': {
           const avV = mAvg;
@@ -6252,54 +6353,54 @@ function App() {
             {label:'Stress',  data:stE.map(e=>e.data.stress),color:C.danger,dashed:true},
           ];
           const ds = opts.showAvg ? [...moodDs,{label:'Ø Stimmung',data:Array(stE.length).fill(avV),color:(opts.color||C.mood)+'AA',isAvg:true}] : moodDs;
-          return <CC key="stimmung" title="Stimmung, Energie & Stress" color={opts.color||C.mood} empty={!stE.length} stat={mAvg?`Ø ${mAvg}/10`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="stimmung" title="Stimmung, Energie & Stress" color={opts.color||C.mood} empty={!stE.length} stat={mAvg?`Ø ${mAvg}/10`:null} avgVal={avV}>
             <CJSChart type={cType||'line'} height={170} yMin={1} yMax={10} yTicks={[1,5,10]} labels={stE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{display:'flex',gap:14,marginTop:10,fontSize:11}}>
               <span style={{color:opts.color||C.mood}}>— Stimmung</span>
               <span style={{color:C.sport}}>— Energie</span>
               <span style={{color:C.danger}}>- - Stress</span>
             </div>
-          </CC>;
+          </ChartCard>;
         }
         case 'wasser': {
           const avV = wlAvg;
           const ds = withAvg([{label:'Wasser (ml)',data:wtE.map(e=>e.ml),color:col}], opts.showAvg?avV:null, col);
-          return <CC key="wasser" title="Wasseraufnahme (ml / Tag)" color={col} empty={!wtE.length} stat={wlAvg?`Ø ${wlAvg} ml`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="wasser" title="Wasseraufnahme (ml / Tag)" color={col} empty={!wtE.length} stat={wlAvg?`Ø ${wlAvg} ml`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={wtE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Empfehlung: mind. 2.000 ml / Tag</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'schlaf': {
           const avV = slAvg;
           const ds = withAvg([{label:'Schlaf (Std)',data:slE.map(e=>e.data.hours),color:col}], opts.showAvg?avV:null, col);
-          return <CC key="schlaf" title="Schlafdauer (Stunden)" color={col} empty={!slE.length} stat={slAvg?`Ø ${slAvg} Std`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="schlaf" title="Schlafdauer (Stunden)" color={col} empty={!slE.length} stat={slAvg?`Ø ${slAvg} Std`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} yMin={0} yMax={12} labels={slE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Empfehlung: 7–9 Stunden / Nacht</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'schritte': {
           const avV = scAvg;
           const ds = withAvg([{label:'Schritte',data:scE.map(e=>e.steps),color:col}], opts.showAvg?avV:null, col);
-          return <CC key="schritte" title="Schritte pro Tag" color={col} empty={!scE.length} stat={scAvg?`Ø ${scAvg.toLocaleString('de-DE')}`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="schritte" title="Schritte pro Tag" color={col} empty={!scE.length} stat={scAvg?`Ø ${scAvg.toLocaleString('de-DE')}`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={scE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Empfehlung: 8.000–10.000 Schritte / Tag</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'kalorien': {
           const avV = calAvg;
           const ds = withAvg([{label:'Kalorien (kcal)',data:calE.map(e=>e.kcal),color:col}], opts.showAvg?avV:null, col);
-          return <CC key="kalorien" title="Kalorien aus Lebensmitteln (kcal)" color={col} empty={!calE.length} stat={calAvg?`Ø ${calAvg} kcal`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="kalorien" title="Kalorien aus Lebensmitteln (kcal)" color={col} empty={!calE.length} stat={calAvg?`Ø ${calAvg} kcal`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={calE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Nur aus gescannten / eingetragenen Produkten</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'herz': {
           const hAvg = herzE.length?Math.round(herzE.reduce((s,e)=>s+e.data.bpm,0)/herzE.length):null;
           const ds = withAvg([{label:'Herzfrequenz (bpm)',data:herzE.map(e=>e.data.bpm),color:col,fill:false}], opts.showAvg?hAvg:null, col);
-          return <CC key="herz" title="Herzfrequenz (bpm)" color={col} empty={!herzE.length} stat={hAvg?`Ø ${hAvg} bpm`:null} avgVal={hAvg}>
+          return <ChartCard {...cc} key="herz" title="Herzfrequenz (bpm)" color={col} empty={!herzE.length} stat={hAvg?`Ø ${hAvg} bpm`:null} avgVal={hAvg}>
             <CJSChart type={cType||'line'} height={170} yMin={40} labels={herzE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Normalbereich: 60–100 bpm in Ruhe</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'blutdruck': {
           const sysAvg = bpE.length?Math.round(bpE.reduce((s,e)=>s+e.data.sys,0)/bpE.length):null;
@@ -6312,14 +6413,14 @@ function App() {
             {label:'Ø Sys',data:Array(bpE.length).fill(sysAvg),color:(opts.color||C.bp)+'AA',isAvg:true},
             {label:'Ø Dia',data:Array(bpE.length).fill(diaAvg),color:C.heart+'AA',isAvg:true},
           ] : bpDs;
-          return <CC key="blutdruck" title="Blutdruck (mmHg)" color={opts.color||C.bp} empty={!bpE.length} stat={sysAvg?`${sysAvg}/${diaAvg} Ø`:null} avgVal={sysAvg?`${sysAvg}/${diaAvg}`:null}>
+          return <ChartCard {...cc} key="blutdruck" title="Blutdruck (mmHg)" color={opts.color||C.bp} empty={!bpE.length} stat={sysAvg?`${sysAvg}/${diaAvg} Ø`:null} avgVal={sysAvg?`${sysAvg}/${diaAvg}`:null}>
             <CJSChart type={cType||'line'} height={170} yMin={50} labels={bpE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{display:'flex',gap:14,marginTop:10,fontSize:11}}>
               <span style={{color:opts.color||C.bp}}>— Systolisch</span>
               <span style={{color:C.heart}}>- - Diastolisch</span>
             </div>
             <div style={{marginTop:6,fontSize:11,color:C.muted}}>Optimal: &lt;120/80 mmHg. Einteilung nach Praxis-Grenzwerten; zu Hause gilt schon ab 135/85 als erhöht. Keine Diagnose, sprich bei auffälligen Werten mit einer Ärztin oder einem Arzt.</div>
-          </CC>;
+          </ChartCard>;
         }
         case 'koerper': return massE.length>0 ? (() => {
           const tAvg = massE.some(e=>e.data.taille)?Math.round(avg(massE.filter(e=>e.data.taille).map(e=>e.data.taille))*10)/10:null;
@@ -6328,14 +6429,14 @@ function App() {
             ...(massE.some(e=>e.data.hufte) ?[{label:'Hüfte', data:massE.map(e=>e.data.hufte), color:C.accent,dashed:true}]:[]),
             ...(massE.some(e=>e.data.arm)   ?[{label:'Arm',   data:massE.map(e=>e.data.arm),   color:C.muted}]:[]),
           ];
-          return <CC key="koerper" title="Körpermaße (cm)" color={col} empty={false} stat={massE.at(-1)?.data.whr?`WHR ${massE.at(-1).data.whr}`:null} avgVal={tAvg}>
+          return <ChartCard {...cc} key="koerper" title="Körpermaße (cm)" color={col} empty={false} stat={massE.at(-1)?.data.whr?`WHR ${massE.at(-1).data.whr}`:null} avgVal={tAvg}>
             <CJSChart type={cType||'line'} height={170} labels={massE.map(e=>fmtD(e.date))} datasets={massDs}/>
             <div style={{display:'flex',gap:14,marginTop:10,fontSize:11,flexWrap:'wrap'}}>
               <span style={{color:col}}>— Taille</span>
               <span style={{color:C.accent}}>- - Hüfte</span>
               <span style={{color:C.muted}}>— Arm</span>
             </div>
-          </CC>;
+          </ChartCard>;
         })() : null;
         case 'zyklus': {
           if(!zyklusE.length) return null;
@@ -6349,7 +6450,7 @@ function App() {
           const letzterEintrag=zyklusE.at(-1);
           const zyklusTag=letzterEintrag?.data.zyklusTag;
           const stat=zyklusTag?`Tag ${zyklusTag}`:(letzterEintrag?.data.phase?ZYKLUS_PHASEN.find(p=>p.id===letzterEintrag.data.phase)?.label:null);
-          return <CC key="zyklus" title="Zyklus & Basaltemperatur" color={col} empty={false}
+          return <ChartCard {...cc} key="zyklus" title="Zyklus & Basaltemperatur" color={col} empty={false}
             stat={stat||null} avgVal={null}>
             <CJSChart type={cType||'bar'} height={170} yMin={0} yMax={4}
               labels={zyklusE.map(e=>fmtD(e.date))}
@@ -6366,7 +6467,7 @@ function App() {
                 </span>
               ))}
             </div>
-          </CC>;
+          </ChartCard>;
         }
         default: return null;
       }
@@ -6436,11 +6537,11 @@ function App() {
 
     const goPrev = () => {
       const d = new Date(selDate+'T12:00:00'); d.setDate(d.getDate()-1);
-      setSelDate(d.toISOString().slice(0,10)); setExpanded(null);
+      setSelDate(isoLocal(d)); setExpanded(null);
     };
     const goNext = () => {
       const d = new Date(selDate+'T12:00:00'); d.setDate(d.getDate()+1);
-      if (d.toISOString().slice(0,10) <= toDay()) { setSelDate(d.toISOString().slice(0,10)); setExpanded(null); }
+      if (isoLocal(d) <= toDay()) { setSelDate(isoLocal(d)); setExpanded(null); }
     };
 
     const dayEs = useMemo(()=>
@@ -6670,7 +6771,7 @@ function App() {
     const [open, setOpen] = useState(null); // 'import' | 'export' | 'stats' | null
     const toggle = key => setOpen(o => o===key ? null : key);
 
-    const Section = ({ id, label, sub, children }) => {
+    const Section = useStable(({ id, label, sub, children }) => {
       const isOpen = open === id;
       return (
         <div style={{...ST.card, padding:0, overflow:'hidden', marginBottom:8}}>
@@ -6693,7 +6794,7 @@ function App() {
           )}
         </div>
       );
-    };
+    });
 
     return <>
       <Section id="import" label="Import" sub="Apple Health, Google Fit, Samsung, Fitbit, CSV …">
@@ -6959,6 +7060,13 @@ function App() {
   }
 
   // ── Nav ────────────────────────────────────────────────────────────────────
+  const DashboardView = useStable(Dashboard);
+  const EingabeView = useStable(Eingabe);
+  const TagebuchView = useStable(Tagebuch);
+  const VerlaufView = useStable(Verlauf);
+  const InsightsTabView = useStable(InsightsTab);
+  const ExportTabView = useStable(ExportTab);
+
   const NAV=[{id:'dashboard',l:'Heute'},{id:'eingabe',l:'Eingabe'},{id:'tagebuch',l:'Journal'},{id:'verlauf',l:'Verlauf'},{id:'insights',l:'Insights'},{id:'export',l:'Daten'}];
   const bot='env(safe-area-inset-bottom,0px)', top='env(safe-area-inset-top,0px)';
 
@@ -6980,7 +7088,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.faint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v7.8</span>
+          <span>v7.9</span>
         </div>
       </header>
 
@@ -6998,12 +7106,12 @@ function App() {
       )}
 
       <main style={{flex:1,overflowY:'auto',WebkitOverflowScrolling:'touch',padding:'20px 20px 24px',overscrollBehavior:'contain'}}>
-        {tab==='dashboard' && <Dashboard/>}
-        {tab==='eingabe'   && <Eingabe/>}
-        {tab==='tagebuch'  && <Tagebuch/>}
-        {tab==='verlauf'   && <Verlauf/>}
-        {tab==='insights'  && <InsightsTab/>}
-        {tab==='export'    && <ExportTab/>}
+        {tab==='dashboard' && <DashboardView/>}
+        {tab==='eingabe' && <EingabeView/>}
+        {tab==='tagebuch' && <TagebuchView/>}
+        {tab==='verlauf' && <VerlaufView/>}
+        {tab==='insights' && <InsightsTabView/>}
+        {tab==='export' && <ExportTabView/>}
       </main>
 
       {editing && (
@@ -7019,7 +7127,7 @@ function App() {
               <button onClick={()=>setEditing(null)} style={{background:'none',border:'none',color:C.muted,fontSize:22,lineHeight:1,padding:4}}>×</button>
             </div>
             {editing.type==='gewicht'    && <GewichtForm    add={add} settings={settings} initialData={editing.data} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/>}
-            {editing.type==='sport'      && <SportForm      add={add}                     initialData={editing.data} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/>}
+            {editing.type==='sport'      && <SportForm      add={add}                     initialData={editing.data} lastWeight={lastWeight} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/>}
             {editing.type==='stimmung'   && <StimmungForm   add={add}                     initialData={editing.data} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/>}
             {editing.type==='ernaehrung' && <ErrorBoundary><ErnaehrungForm add={add} entries={entries}                    initialData={editing.data} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/></ErrorBoundary>}
             {editing.type==='schlaf'     && <SchlafForm     add={add}                     initialData={editing.data} onSave={d=>updateEntry(editing.id,d)} onClose={()=>setEditing(null)}/>}
@@ -7042,7 +7150,7 @@ function App() {
             <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:20}}>
               <div>
                 <div style={{fontSize:10,color:C.muted,letterSpacing:1,textTransform:'uppercase',marginBottom:4}}>
-                  Eintrag hinzufügen · {fmtD(journalAdd.date)}
+                  Eintrag hinzufügen
                 </div>
                 <div style={{fontSize:16,fontWeight:600,color:METRICS[journalAdd.type].color}}>
                   {METRICS[journalAdd.type].label}
@@ -7051,16 +7159,18 @@ function App() {
               <button onClick={()=>setJournalAdd(null)}
                 style={{background:'none',border:'none',color:C.muted,fontSize:22,lineHeight:1,padding:4}}>×</button>
             </div>
-            {journalAdd.type==='gewicht'    && <GewichtForm    add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} settings={settings} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='sport'      && <SportForm      add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='stimmung'   && <StimmungForm   add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='ernaehrung' && <ErrorBoundary><ErnaehrungForm add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} entries={entries} onSave={null} onClose={()=>setJournalAdd(null)}/></ErrorBoundary>}
-            {journalAdd.type==='schlaf'     && <SchlafForm     add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='schritte'   && <SchrittForm    add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='herz'       && <HerzForm       add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='blutdruck'  && <BlutdruckForm  add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='koerpermass'&& <KoerpermassForm add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
-            {journalAdd.type==='zyklus'     && <ZyklusForm add={(t,d)=>{add(t,d,journalAdd.date);setJournalAdd(null);}} entries={entries} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            <NewDateContext.Provider value={journalAdd.date}>
+            {journalAdd.type==='gewicht'    && <GewichtForm    add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} settings={settings} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='sport'      && <SportForm      add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} lastWeight={lastWeight} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='stimmung'   && <StimmungForm   add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='ernaehrung' && <ErrorBoundary><ErnaehrungForm add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} entries={entries} onSave={null} onClose={()=>setJournalAdd(null)}/></ErrorBoundary>}
+            {journalAdd.type==='schlaf'     && <SchlafForm     add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='schritte'   && <SchrittForm    add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='herz'       && <HerzForm       add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='blutdruck'  && <BlutdruckForm  add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='koerpermass'&& <KoerpermassForm add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            {journalAdd.type==='zyklus'     && <ZyklusForm add={(t,d,date)=>{add(t,d,date||journalAdd.date);setJournalAdd(null);}} entries={entries} onSave={null} onClose={()=>setJournalAdd(null)}/>}
+            </NewDateContext.Provider>
           </div>
         </div>
       )}
