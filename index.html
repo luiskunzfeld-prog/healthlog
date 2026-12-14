@@ -2059,6 +2059,8 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
   const liveVideoRef           = useRef(null);
   const liveStreamRef          = useRef(null);
   const liveTimerRef           = useRef(null);
+  const produktRef             = useRef(null);
+  const nachScan               = useRef(false); // nach einem Scan zum Produkt scrollen
   const [liveScanning, setLiveScanning] = useState(false);
   const [liveScanErr,  setLiveScanErr]  = useState('');
 
@@ -2067,6 +2069,12 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
     if (liveStreamRef.current) { liveStreamRef.current.getTracks().forEach(t=>t.stop()); liveStreamRef.current=null; }
     setLiveScanning(false);
   };
+
+  React.useEffect(() => {
+    if (!nachScan.current || !produktRef.current) return;
+    nachScan.current = false;
+    produktRef.current.scrollIntoView({block:'center'});
+  });
 
   // Cleanup wenn Komponente unmountet
   React.useEffect(() => () => stopLiveScan(), []);
@@ -2083,12 +2091,23 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       if (!liveVideoRef.current) { stream.getTracks().forEach(t=>t.stop()); return; }
       liveVideoRef.current.srcObject = stream;
       await liveVideoRef.current.play().catch(()=>{});
+      let durchlauf = 0;
+      const gelesen = {}; // Nummer -> wie oft und mit welchen Einstellungen
       const tick = async () => {
         if (!liveStreamRef.current) return;
         const vid = liveVideoRef.current;
         if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-          const result = await detectFromImage(vid).catch(()=>null);
+          const art = durchlauf % 3;
+          const result = await detectFromImage(vid, durchlauf++).catch(()=>null);
+          if (!liveStreamRef.current) return; // inzwischen abgebrochen
+          let sicher = false;
           if (result) {
+            const g = gelesen[result.code] || (gelesen[result.code] = {n:0, arten:new Set()});
+            g.n++; g.arten.add(art);
+            // zweimal dieselbe Nummer; kurze (8-stellige) zusätzlich aus zwei Einstellungen
+            sicher = result.method === 'BarcodeDetector' || (g.n >= 2 && (result.code.length > 8 || g.arten.size >= 2));
+          }
+          if (sicher) {
             stopLiveScan();
             setScanE('⏳ Produkt wird gesucht…');
             let json = null;
@@ -2107,6 +2126,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
             setScanE('');
             if (json) {
               const p = json.product;
+              nachScan.current = true;
               pickProduct({name:p.product_name.trim(), brand:(p.brands||'').split(',')[0].trim(),
                 isLiq:(p.product_quantity_unit||'').toLowerCase().includes('ml'),
                 kcal:0, nutriments:p.nutriments||{}, pqu:p.product_quantity_unit||''});
@@ -2117,7 +2137,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
             return;
           }
         }
-        liveTimerRef.current = setTimeout(tick, 350);
+        liveTimerRef.current = setTimeout(tick, Object.keys(gelesen).length ? 80 : 200);
       };
       tick();
     } catch(err) {
@@ -2279,6 +2299,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
       setScanE('');
       if (json) {
         const p = json.product;
+        nachScan.current = true;
         pickProduct({name:p.product_name.trim(), brand:(p.brands||'').split(',')[0].trim(),
           isLiq:(p.product_quantity_unit||'').toLowerCase().includes('ml'),
           kcal:0, nutriments:p.nutriments||{}, pqu:p.product_quantity_unit||''});
@@ -2443,21 +2464,30 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
               flexShrink:0,cursor:'pointer'}}>{liveScanning?'✕':'📷'}</button>
         </div>
 
-        {/* ── Live-Scanner-Ansicht ── */}
-        {liveScanning&&(
-          <div style={{position:'relative',marginBottom:10,borderRadius:10,overflow:'hidden',
-            background:'#000',aspectRatio:'4/3',maxHeight:240}}>
-            <video ref={liveVideoRef} playsInline muted autoPlay
-              style={{width:'100%',height:'100%',objectFit:'cover',display:'block'}}/>
-            {/* Fadenkreuz */}
-            <div style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'none'}}>
-              <div style={{width:180,height:80,border:`2px solid ${C.water}`,borderRadius:8,
-                boxShadow:`0 0 0 2000px rgba(0,0,0,0.45)`}}/>
+        {/* ── Live-Scanner: Vollbild, damit die Kamera mittig sitzt ── */}
+        {liveScanning&&ReactDOM.createPortal(
+          <div role="dialog" aria-label="Barcode scannen" style={{position:'fixed',inset:0,zIndex:9999,
+            background:'#000',display:'flex',flexDirection:'column',alignItems:'center',
+            justifyContent:'center',gap:18,
+            padding:'env(safe-area-inset-top) 16px env(safe-area-inset-bottom)'}}>
+            <div style={{position:'relative',width:'100%',maxWidth:480,aspectRatio:'3/4',
+              maxHeight:'68vh',borderRadius:14,overflow:'hidden',background:'#000'}}>
+              <video ref={liveVideoRef} playsInline muted autoPlay
+                style={{width:'100%',height:'100%',objectFit:'cover',display:'block'}}/>
+              {/* Zielrahmen */}
+              <div style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'none'}}>
+                <div style={{width:'78%',height:140,border:`2px solid ${C.water}`,borderRadius:10,
+                  boxShadow:`0 0 0 2000px rgba(0,0,0,0.45)`}}/>
+              </div>
             </div>
-            <div style={{position:'absolute',bottom:8,left:0,right:0,textAlign:'center',
-              fontSize:11,color:'#fff',opacity:0.8}}>Barcode in den Rahmen halten</div>
-          </div>
-        )}
+            <div style={{fontSize:13,color:'#fff',opacity:0.85,textAlign:'center'}}>
+              Barcode quer in den Rahmen halten, etwa 15 cm Abstand
+            </div>
+            <button onClick={stopLiveScan} style={{...ST.btn(C.water),maxWidth:320}}>Abbrechen</button>
+            <button onClick={()=>{stopLiveScan(); setScanE('Barcode-Nummer unten eintippen 👇');}}
+              style={{background:'none',border:'none',color:'#fff',opacity:0.7,fontSize:13,
+                textDecoration:'underline',cursor:'pointer'}}>Nummer selbst eingeben</button>
+          </div>, document.body)}
         {liveScanErr&&<div style={{fontSize:11,color:C.danger,marginBottom:8,padding:'8px 10px',
           background:`${C.danger}14`,borderRadius:6}}>{liveScanErr}</div>}
 
@@ -2571,7 +2601,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
             Produktname tippen oder Barcode scannen</div>)}
       </>:<>
         {/* ── Produkt-Detailansicht ── */}
-        <div style={{...ST.card,marginBottom:12,background:C.cardAlt,padding:'12px 14px'}}>
+        <div ref={produktRef} style={{...ST.card,marginBottom:12,background:C.cardAlt,padding:'12px 14px'}}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}}>
             <div style={{flex:1,minWidth:0,paddingRight:8}}>
               <div style={{fontSize:14,fontWeight:600,overflow:'hidden',textOverflow:'ellipsis',
@@ -3316,7 +3346,14 @@ function _imgToCanvas(imageEl) {
   return c;
 }
 
-async function detectFromImage(imageEl) {
+// Prüfziffer von EAN-13, EAN-8 und UPC-A: verwirft falsch gelesene Nummern
+function pruefzifferOk(code) {
+  if (!/^(\d{8}|\d{12}|\d{13})$/.test(code)) return false;
+  const z = code.split('').map(Number).reverse();
+  return z.reduce((s,d,i) => s + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
+}
+
+async function detectFromImage(imageEl, durchlauf = 0) {
   // Methode 1: native BarcodeDetector (Chrome Android, Safari 17.4+)
   if ('BarcodeDetector' in window) {
     try {
@@ -3337,24 +3374,26 @@ async function detectFromImage(imageEl) {
         ? imageEl
         : _imgToCanvas(imageEl);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-      // Fotos in mehreren Einstellungen probieren, Live-Video nur in der ersten (Tempo)
-      const versuche = [[800,true,'medium'],[1600,true,'large'],[800,false,'medium']];
+      // Fotos: alle Einstellungen nacheinander. Live-Video: pro Bild eine, reihum (Tempo)
+      const versuche = [[800,true,'medium'],[800,false,'medium'],[1600,true,'large']];
       let result = null;
-      for (const [size,locate,patchSize] of (imageEl instanceof HTMLImageElement ? versuche : versuche.slice(0,1))) {
+      for (const [size,locate,patchSize] of (imageEl instanceof HTMLImageElement ? versuche : [versuche[durchlauf % versuche.length]])) {
         result = await new Promise((resolve) => {
           Quagga.decodeSingle({
             src: dataUrl,
             numOfWorkers: 0,
             inputStream: { size },
             decoder: {
-              readers: ['ean_reader','ean_8_reader','upc_reader','upc_e_reader','code_128_reader','code_39_reader'],
+              readers: ['ean_reader','ean_8_reader','upc_reader','upc_e_reader'],
               multiple: false,
             },
             locate,
             locator: { patchSize, halfSample: true },
           }, (res) => resolve(res));
         });
-        if (result?.codeResult?.code) break;
+        const c = result?.codeResult;
+        if (c?.code && (c.format === 'upc_e' || pruefzifferOk(c.code))) break;
+        result = null;
       }
       if (result?.codeResult?.code) {
         return { code: result.codeResult.code, method: 'Quagga' };
@@ -5151,7 +5190,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v7.9' },
+        { label:'Version',          value: 'v7.10' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -7088,7 +7127,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.faint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v7.9</span>
+          <span>v7.10</span>
         </div>
       </header>
 
