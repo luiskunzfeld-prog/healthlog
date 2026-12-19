@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Vohla</title>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -44,8 +44,9 @@
       height:100svh;                     /* FIX: war min-height, erlaubte Überwachsen */
       overflow:hidden;
     }
-    input[type=range] { -webkit-appearance:none; width:100%; height:3px; border-radius:2px; background:#26201A; cursor:pointer; outline:none; display:block; }
-    input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:18px; height:18px; border-radius:50%; cursor:pointer; }
+    input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:28px; background:transparent; cursor:pointer; outline:none; display:block; }
+    input[type=range]::-webkit-slider-runnable-track { height:4px; border-radius:2px; background:#3A3028; }
+    input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:22px; height:22px; margin-top:-9px; border-radius:50%; background:var(--knopf,#C8B89A); border:3px solid #0A0806; box-shadow:0 0 0 1px var(--knopf,#C8B89A); }
     input::placeholder { color:#8A8176; }
     input:focus { outline:none; }
     button { font-family:inherit; cursor:pointer; }
@@ -90,7 +91,7 @@
 <script src="react-18.3.1.js"></script>
 <script src="react-dom-18.3.1.js"></script>
 <script src="chart-4.4.1.js"></script>
-<script src="app.js?v=8.0"></script>
+<script src="app.js?v=9.4"></script>
 
 <script>
   // Dynamic manifest - won't crash if file missing
