@@ -691,12 +691,14 @@ function searchLocalFoods(query, limit=6) {
   if (!q.length) return [];
   const ganz = q.join(' ');
   const alle = LOCAL_FOOD_DB.map(item => {
-    const name = woerter(item.n), syn = item.syn.flatMap(woerter);
+    const nameDe = woerter(item.n), nameEn = IST_EN ? woerter(tr(item.n)) : [];
+    const name = nameDe.concat(nameEn);
+    const syn = item.syn.flatMap(woerter).concat(IST_EN ? woerter((window.EN_FOOD_SYN||{})[item.n]||'') : []);
     const je = q.map(w => Math.max(wortTreffer(w,name), wortTreffer(w,syn)-5));
     let score = Math.min(...je);
-    if (name.join(' ')===ganz) score = 100;
+    if (nameDe.join(' ')===ganz || nameEn.join(' ')===ganz) score = 100;
     else if (item.syn.some(x=>woerter(x).join(' ')===ganz)) score = 90;
-    else if (name.join(' ').startsWith(ganz)) score = Math.max(score, 85);
+    else if (nameDe.join(' ').startsWith(ganz) || (nameEn.length && nameEn.join(' ').startsWith(ganz))) score = Math.max(score, 85);
     // „vollkorn brot" passt zu „Vollkornbrot"
     else if (q.length>1 && [item.n, ...item.syn].some(x=>woerter(x).join('').startsWith(q.join('')))) score = Math.max(score, 80);
     // Teiltreffer für „Marke + Lebensmittel" (z. B. „Dr. Oetker Pizza")
@@ -5674,7 +5676,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.8' },
+        { label:'Version',          value: 'v9.9' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -7887,7 +7889,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.8</span>
+          <span>v9.9</span>
         </div>
       </header>
 
