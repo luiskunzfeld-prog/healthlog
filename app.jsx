@@ -1410,7 +1410,7 @@ function CorrelationMatrix({ correlations }) {
 //
 // Architektur:
 //   TIPS_DB        — zentrales Tipp-Verzeichnis (leicht erweiterbar)
-//   useTip(cat)    — Hook: wählt den Tages-Tipp nach Kategorie
+//   useTip(cat,d)  — Hook: Tages-Tipp nach Kategorie (rotiert ohne Wiederholung)
 //   TipBanner      — kollabierbare Inline-Tipp-Leiste (in Formularen)
 //   TipTooltip     — (?) Icon-Tooltip für Feldebene
 //   DailyTipCard   — Dashboard-Karte (täglich wechselnd)
@@ -1426,7 +1426,11 @@ function CorrelationMatrix({ correlations }) {
 //                nur anzeigen wenn Bedingung erfüllt
 // ══════════════════════════════════════════════════════════════════════════════
 
+const WHO_PA = 'https://pmc.ncbi.nlm.nih.gov/articles/PMC7719906/';
+const hatTyp = (entries, t) => entries.some(e => e.type === t);
+
 const TIPS_DB = [
+  // ── Gewicht ──
   { id:'gew_01', category:'gewicht', priority:1, icon:'⏰',
     title:'Gleicher Zeitpunkt, vergleichbare Werte',
     body:'Wiege dich immer zur gleichen Zeit, zum Beispiel morgens vor dem Frühstück. So lassen sich deine Werte besser vergleichen.' },
@@ -1439,12 +1443,91 @@ const TIPS_DB = [
   { id:'gew_04', category:'gewicht', priority:3, icon:'🦴',
     title:'BMI ist ein grober Richtwert',
     body:'Der BMI berücksichtigt weder Muskelmasse noch Körperzusammensetzung.' },
+  { id:'gew_05', category:'gewicht', priority:2, icon:'📆',
+    title:'Wochenmittel vergleichen',
+    body:'Vergleiche lieber den Durchschnitt einer Woche mit dem der Vorwoche als einzelne Tage.' },
+
+  // ── Sport ──
+  { id:'sp_01', category:'sport', priority:1, icon:'🏋️',
+    title:'Kraft zählt auch',
+    body:'Die WHO empfiehlt Erwachsenen zusätzlich Krafttraining an mindestens 2 Tagen pro Woche, bei dem alle großen Muskelgruppen beansprucht werden.', src:WHO_PA },
+  { id:'sp_02', category:'sport', priority:2, icon:'👟',
+    title:'Jede Bewegung zählt',
+    body:'Die WHO-Leitlinien von 2020 stehen unter dem Motto Jede Bewegung zählt. Auch wenig ist besser als nichts.', src:'https://www.who.int/news/item/25-11-2020-every-move-counts-towards-better-health-says-who' },
+  { id:'sp_03', category:'sport', priority:2, icon:'🛋️',
+    title:'Ruhetage machen Vergleiche möglich',
+    body:'Sobald du regelmäßig Sport einträgst, zählen Tage ohne Sport als Ruhetage. So kann Vohla Trainings- und Ruhetage vergleichen.',
+    condition:(entries)=>hatTyp(entries,'sport') },
+  { id:'sp_04', category:'sport', priority:2, icon:'🎚️',
+    title:'Intensität ehrlich einschätzen',
+    body:'Trag die Intensität so ein, wie sie sich anfühlt und immer nach dem gleichen Maßstab. Nur dann sind die Zusammenhänge aussagekräftig.' },
+  { id:'sp_05', category:'sport', priority:3, icon:'📝',
+    title:'Notiz hilft im Rückblick',
+    body:'Ein Stichwort wie müde oder neue Strecke hilft dir später, auffällige Tage einzuordnen.' },
+
+  // ── Stimmung ──
+  { id:'st_01', category:'stimmung', priority:1, icon:'🕑',
+    title:'Immer zu ähnlicher Zeit eintragen',
+    body:'Trag Stimmung, Energie und Stress möglichst zur gleichen Tageszeit ein. Dann sind die Tage besser vergleichbar.' },
+  { id:'st_02', category:'stimmung', priority:2, icon:'🌅',
+    title:'Eintrag vor 14 Uhr',
+    body:'Trägst du deine Stimmung vor 14 Uhr ein, vergleicht Vohla sie mit Sport, Schritten, Essen und Trinken vom Vortag. Am Tag selbst sind die ja noch nicht fertig.' },
+  { id:'st_03', category:'stimmung', priority:2, icon:'🎚️',
+    title:'Alle Regler bewusst setzen',
+    body:'Stell alle drei Regler bewusst ein, auch wenn der Wert in der Mitte liegt. So bleiben die Daten ehrlich.' },
+  { id:'st_04', category:'stimmung', priority:3, icon:'🧩',
+    title:'Zusammenhänge brauchen Zeit',
+    body:'Wie deine Stimmung mit deinen Gewohnheiten zusammenhängt, zeigt sich erst nach einigen Wochen, nicht nach ein paar Tagen.' },
+  { id:'st_05', category:'stimmung', priority:3, icon:'🙂',
+    title:'Es gibt kein Richtig oder Falsch',
+    body:'Trag ein, wie es dir gerade geht, nicht wie es sein sollte. Nur dann bringen dir die Auswertungen etwas.' },
+
+  // ── Schlaf ──
   { id:'sl_01', category:'schlaf', priority:1, icon:'🌙',
     title:'Feste Schlafzeiten ausprobieren',
     body:'Geh ein paar Wochen lang zu ähnlichen Zeiten schlafen und schau im Verlauf, ob sich deine Werte ändern.' },
+  { id:'sl_02', category:'schlaf', priority:1, icon:'😴',
+    title:'7 Stunden oder mehr',
+    body:'Zwei große Schlaffachgesellschaften aus den USA empfehlen Erwachsenen, regelmäßig mindestens 7 Stunden pro Nacht zu schlafen. Der Bedarf ist individuell verschieden.', src:'https://www.aasm.org/resources/pdf/adultsleepdurationconsensus.pdf' },
+  { id:'sl_03', category:'schlaf', priority:2, icon:'☕',
+    title:'Koffein am späten Nachmittag',
+    body:'In einer kleinen Studie mit 12 Personen verkürzte Koffein (400 mg, etwa 2 bis 3 Tassen Kaffee) 6 Stunden vor dem Zubettgehen die gemessene Schlafzeit um mehr als eine Stunde. Die meisten merkten es nicht.', src:'https://pmc.ncbi.nlm.nih.gov/articles/PMC3805807' },
+  { id:'sl_04', category:'schlaf', priority:2, icon:'🛏️',
+    title:'Tatsächliche Schlafzeit eintragen',
+    body:'Trag die Zeit ein, die du wirklich geschlafen hast, nicht die Zeit im Bett.' },
+  { id:'sl_05', category:'schlaf', priority:3, icon:'🌤️',
+    title:'Qualität direkt morgens bewerten',
+    body:'Bewerte die Schlafqualität gleich nach dem Aufwachen, solange du dich noch gut erinnerst.' },
+
+  // ── Schritte ──
+  { id:'sc_01', category:'schritte', priority:1, icon:'📱',
+    title:'Immer dasselbe Gerät nutzen',
+    body:'Zähl die Schritte immer mit demselben Gerät, also Handy oder Uhr. Verschiedene Geräte zählen unterschiedlich.' },
+  { id:'sc_02', category:'schritte', priority:2, icon:'📈',
+    title:'Eigenen Schnitt als Maßstab',
+    body:'Orientiere dich am Durchschnitt deiner letzten Wochen und steigere ihn langsam, statt einer festen Zahl hinterherzulaufen.' },
+  { id:'sc_03', category:'schritte', priority:3, icon:'🪜',
+    title:'Alltagsbewegung zählt',
+    body:'Wege, Treppen und Spaziergänge summieren sich, gerade an Tagen ohne Training.' },
+
+  // ── Herz ──
   { id:'herz_01', category:'herz', priority:1, icon:'🛌',
     title:'Ruhepuls morgens messen',
     body:'Miss direkt nach dem Aufwachen, bevor du aufstehst. So sind die Werte besser vergleichbar.' },
+  { id:'herz_02', category:'herz', priority:1, icon:'🧍',
+    title:'Immer in gleicher Haltung messen',
+    body:'Miss immer im Liegen oder immer im Sitzen. Stehen und Bewegung verändern den Puls und verfälschen den Vergleich.' },
+  { id:'herz_03', category:'herz', priority:2, icon:'🏷️',
+    title:'Kontext ehrlich wählen',
+    body:'Wähle Ruhe oder Aufwachen nur, wenn du wirklich entspannt warst. Nur diese beiden Werte werden eingestuft.' },
+  { id:'herz_04', category:'herz', priority:2, icon:'☕',
+    title:'Nicht direkt nach Kaffee oder Sport',
+    body:'Warte nach Koffein, Sport oder Aufregung etwas ab. Sonst misst du keinen Ruhepuls.' },
+  { id:'herz_05', category:'herz', priority:3, icon:'📊',
+    title:'Einzelne Ausreißer sind normal',
+    body:'Stress, Krankheit oder wenig Schlaf können den Puls erhöhen. Wichtig ist der Verlauf. Bei anhaltend auffälligen Werten oder Beschwerden lass es ärztlich abklären.' },
+
+  // ── Blutdruck ──
   { id:'bp_01', category:'blutdruck', priority:1, icon:'🪑',
     title:'Vor der Messung zur Ruhe kommen',
     body:'Sitz etwa 5 Minuten ruhig, bevor du misst.' },
@@ -1454,6 +1537,45 @@ const TIPS_DB = [
   { id:'bp_03', category:'blutdruck', priority:2, icon:'📅',
     title:'Mehrfach messen',
     body:'Miss zwei- bis dreimal mit kurzem Abstand und trag den Durchschnitt ein.' },
+  { id:'bp_04', category:'blutdruck', priority:2, icon:'🚬',
+    title:'Vorher kein Kaffee, Sport oder Rauchen',
+    body:'Miss frühestens etwa 30 Minuten nach Kaffee, Sport oder Rauchen. Sonst fallen die Werte höher aus.' },
+  { id:'bp_05', category:'blutdruck', priority:2, icon:'🦵',
+    title:'Aufrecht sitzen, Beine nicht überschlagen',
+    body:'Füße auf den Boden, Rücken angelehnt, und sprich während der Messung nicht.' },
+  { id:'bp_06', category:'blutdruck', priority:3, icon:'🩺',
+    title:'Ein Einzelwert ist keine Diagnose',
+    body:'Einzelne hohe Werte kommen vor. Bei dauerhaft erhöhten Werten oder Beschwerden lass es ärztlich abklären.' },
+
+  // ── Ernährung ──
+  { id:'er_01', category:'ernaehrung', priority:1, icon:'💧',
+    title:'Richtwert fürs Trinken',
+    body:'Die Deutsche Gesellschaft für Ernährung nennt für Erwachsene rund 1,5 Liter Flüssigkeit pro Tag als Richtwert. Bei Hitze oder Sport braucht man mehr.', src:'https://www.verbraucherzentrale.de/node/24202' },
+  { id:'er_02', category:'ernaehrung', priority:1, icon:'🧮',
+    title:'Unvollständige Tage zählen nicht',
+    body:'Tage mit unter 800 kcal oder unter 500 ml Wasser gelten als unvollständig und fließen nicht in die Insights ein. Trag also lieber alles ein oder gar nichts.' },
+  { id:'er_03', category:'ernaehrung', priority:2, icon:'🥤',
+    title:'Getränke mitzählen',
+    body:'Auch Säfte, Latte oder Alkohol liefern Kalorien. Trag sie ein, sonst fehlt dir ein Teil.' },
+  { id:'er_04', category:'ernaehrung', priority:2, icon:'⚖️',
+    title:'Portionen immer gleich schätzen',
+    body:'Wiegen ist am genauesten. Wenn du schätzt, schätze immer auf die gleiche Art, dann bleiben die Werte vergleichbar.' },
+  { id:'er_05', category:'ernaehrung', priority:3, icon:'🍲',
+    title:'Rezepte speichern',
+    body:'Gerichte, die du oft kochst, kannst du als Rezept speichern.' },
+
+  // ── Körpermaße ──
+  { id:'km_01', category:'koerpermass', priority:1, icon:'📏',
+    title:'Immer an derselben Stelle messen',
+    body:'Miss Taille und Hüfte immer an derselben Stelle, am besten morgens und ohne enge Kleidung.' },
+  { id:'km_02', category:'koerpermass', priority:2, icon:'📐',
+    title:'Taille auf halber Strecke',
+    body:'Die Taille misst man auf halber Strecke zwischen der untersten Rippe und dem Beckenkamm, nach dem normalen Ausatmen.' },
+  { id:'km_03', category:'koerpermass', priority:3, icon:'🗓️',
+    title:'Selten messen reicht',
+    body:'Alle zwei bis vier Wochen reicht. Körpermaße ändern sich langsam.' },
+
+  // ── Allgemein ──
   { id:'gen_02', category:'general', priority:1, icon:'🔁',
     title:'Dranbleiben statt perfekt sein',
     body:'Eine verpasste Woche macht deine bisherigen Einträge nicht wertlos. Mach einfach weiter.' },
@@ -1463,22 +1585,65 @@ const TIPS_DB = [
   { id:'gen_06', category:'general', priority:3, icon:'📊',
     title:'Trends statt Einzelwerte',
     body:'Ein einzelner Tag sagt wenig. Aussagekräftiger ist der Verlauf über Wochen.' },
+  { id:'gen_07', category:'general', priority:2, icon:'💾',
+    title:'Sichere deine Daten',
+    body:'Deine Einträge liegen nur auf diesem Gerät. Mach ab und zu ein Backup unter Daten.',
+    condition:(entries)=>entries.length>=7 },
+  { id:'gen_08', category:'general', priority:2, icon:'🔍',
+    title:'Zusammenhang heißt nicht Ursache',
+    body:'Wenn Vohla einen Zusammenhang zeigt, verursacht das eine nicht zwingend das andere. Sieh es als Hinweis zum Ausprobieren.' },
+  { id:'gen_09', category:'general', priority:3, icon:'📅',
+    title:'Mehr Tage, verlässlichere Insights',
+    body:'Je mehr Tage du einträgst, desto verlässlicher werden die Zusammenhänge in den Insights.' },
+  { id:'gen_10', category:'general', priority:3, icon:'⚡',
+    title:'Lieber kurz als gar nicht',
+    body:'Ein schneller Eintrag ist besser als ein perfekter, der nie passiert.' },
 ];
 
-// ── Tipp-Hook — wählt Tipp des Tages nach Kategorie ─────────────────────────
-// Deterministisch rotierend: Tipp ändert sich täglich, ist aber für alle Nutzer
-// am gleichen Tag identisch (basiert auf Datum-Hash).
-function useTip(category, { skipDismissed = true } = {}) {
-  const today = toDay();
-  // Einfacher deterministischer Hash: Tag im Jahr → Index
-  const dayOfYear = Math.floor((new Date(today) - new Date(today.slice(0,4)+'-01-01')) / 864e5);
-
-  const pool = TIPS_DB
-    .filter(t => t.category === category || (category === 'general' && t.category === 'general'))
+// ── Tipp-Auswahl ────────────────────────────────────────────────────────────
+// Pro Schlüssel (Kategorie oder 'daily') wird gemerkt, welcher Tipp an welchem
+// Tag gezeigt wurde (localStorage hl_tip_hist). Regeln:
+//  1. Am selben Tag bleibt der Tipp gleich.
+//  2. Zuerst kommen alle noch nie gezeigten Tipps (nach Priorität).
+//  3. Danach rotiert es so, dass ein Tipp erst wieder dran ist, wenn alle
+//     anderen im Pool einmal dran waren.
+const TIP_HIST_KEY = 'hl_tip_hist';
+function tippHash(s){ let h=0; for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))>>>0; return h; }
+function tippPool(filterFn, entries, settings, dismissed){
+  return TIPS_DB
+    .filter(t => filterFn(t) && !dismissed?.has(t.id) && (!t.condition || t.condition(entries, settings)))
     .sort((a,b) => a.priority - b.priority || a.id.localeCompare(b.id));
+}
+function tippWaehlen(key, pool, today){
+  let all={}; try{ all=JSON.parse(localStorage.getItem(TIP_HIST_KEY)||'{}')||{}; }catch{ all={}; }
+  const h = Array.isArray(all[key]) ? all[key] : [];
+  const last = h[h.length-1];
+  if(last && last[0]===today){ const t=TIPS_DB.find(x=>x.id===last[1]); if(t) return t; }
+  if(!pool.length) return null;
+  const gesehen = new Set(h.map(x=>x[1]));
+  let kand = pool.filter(t=>!gesehen.has(t.id));
+  let tip;
+  if(kand.length){ tip = kand[0]; }
+  else {
+    const k = Math.min(h.length, pool.length-1);
+    const zuletzt = new Set(h.slice(h.length-k).map(x=>x[1]));
+    kand = pool.filter(t=>!zuletzt.has(t.id));
+    tip = kand[tippHash(today+key) % kand.length];
+  }
+  h.push([today, tip.id]); all[key]=h.slice(-40);
+  try{ localStorage.setItem(TIP_HIST_KEY, JSON.stringify(all)); }catch{}
+  return tip;
+}
 
-  if (!pool.length) return null;
-  return pool[dayOfYear % pool.length] || pool[0];
+// ── Tipp-Hook — Tipp des Tages für ein Formular ─────────────────────────────
+function useTip(category, dismissed) {
+  const today = toDay();
+  const nDis = dismissed ? dismissed.size : 0;
+  return useMemo(() => {
+    const entries = store.get('entries') || [];
+    const settings = store.get('settings') || {};
+    return tippWaehlen(category, tippPool(t => t.category===category, entries, settings, dismissed), today);
+  }, [category, today, nDis]);
 }
 
 // ── useDismiss — Tipp dauerhaft ausblenden (via localStorage) ────────────────
@@ -1622,23 +1787,16 @@ function TipTooltip({ text }) {
 // Platzierung: Am Ende des Dashboard, vor den Schnelleinträgen
 // Verhalten: Täglich wechselnd, vollständig sichtbar, optional dismissbar
 function DailyTipCard({ entries, dismissed, onDismiss }) {
-  // Kontextbasiert: wähle Tipp aus der Kategorie, die heute noch nicht getrackt wurde
+  // Nur allgemeine Tipps und Tipps zu Bereichen, die in den letzten 45 Tagen genutzt wurden
   const today = toDay();
-  const todayTypes = new Set(entries.filter(e => e.date === today).map(e => e.type));
-  const dayOfYear  = Math.floor((new Date(today) - new Date(today.slice(0,4)+'-01-01')) / 864e5);
-
-  // Priorität: allgemeine Tipps + Tipp der am wenigsten getrackte Kategorie
-  const priorityPool = TIPS_DB.filter(t => {
-    if (dismissed?.has(t.id)) return false;
-    // Bevorzuge Tipps für Metriken, die heute noch nicht getrackt wurden
-    if (t.category !== 'general' && !todayTypes.has(t.category)) return true;
-    if (t.category === 'general') return true;
-    return false;
-  }).sort((a,b) => a.priority - b.priority);
-
-  const tip = priorityPool.length
-    ? priorityPool[dayOfYear % priorityPool.length]
-    : TIPS_DB.filter(t => !dismissed?.has(t.id))[dayOfYear % Math.max(1, TIPS_DB.filter(t => !dismissed?.has(t.id)).length)];
+  const nDis = dismissed ? dismissed.size : 0;
+  const { tip, anzahl } = useMemo(() => {
+    const seit = tageZurueck(today, 45);
+    const genutzt = new Set(entries.filter(e => e.date >= seit).map(e => e.type));
+    const settings = store.get('settings') || {};
+    const pool = tippPool(t => t.category==='general' || genutzt.has(t.category), entries, settings, dismissed);
+    return { tip: tippWaehlen('daily', pool, today), anzahl: pool.length };
+  }, [today, nDis, entries.length]);
 
   if (!tip) return null;
 
@@ -1707,7 +1865,7 @@ function DailyTipCard({ entries, dismissed, onDismiss }) {
             : METRICS[tip.category]?.label || tip.category}
         </span>
         <span style={{ fontSize: 9, color: C.hint }}>
-          {TIPS_DB.filter(t => !dismissed?.has(t.id)).length} Tipps verfügbar
+          {anzahl} Tipps verfügbar
         </span>
       </div>
     </div>
@@ -1792,7 +1950,7 @@ function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, o
   const [ok,meldung]=usePruefung();
   const [w,setW]=useState(initialData?String(initialData.weight):''); const [fat,setFat]=useState(initialData&&initialData.fat!=null?String(initialData.fat):''); const [note,setN]=useState(initialData?initialData.note||'':'');
   const [date,setDate]=useNewDate();
-  const tip = useTip('gewicht');
+  const tip = useTip('gewicht', dismissed);
   const b  = w ? calcBMI(+w,settings.height) : null;
   const bl = b ? (b<18.5?'Untergewicht':b<25?'Normalgewicht':b<30?'Übergewicht':'Adipositas') : '';
   return <>
@@ -1831,7 +1989,7 @@ function SportForm({ add, initialData, onSave, onClose, dismissed, onDismiss, on
     w && schaetzeKcal(initialData.sportType, initialData.duration, initialData.intensity, w)===initialData.calories));
   const [cal,setCal]=useState(initialData&&initialData.calories!=null&&!warSchaetzung?String(initialData.calories):''); const [note,setN]=useState(initialData?initialData.note||'':'');
   const [date,setDate]=useNewDate();
-  const tip = useTip('sport');
+  const tip = useTip('sport', dismissed);
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
@@ -1884,7 +2042,7 @@ function StimmungForm({ add, initialData, onSave, onClose, dismissed, onDismiss,
   const anf=k=>({onPointerUp:()=>setB(b=>({...b,[k]:1})),onKeyDown:()=>setB(b=>({...b,[k]:1}))});
   const komplett=beruehrt.mood&&beruehrt.energy&&beruehrt.stress;
   const [date,setDate]=useNewDate();
-  const tip = useTip('stimmung');
+  const tip = useTip('stimmung', dismissed);
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
@@ -1923,7 +2081,8 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
+function ErnaehrungForm({ add, initialData, onSave, onClose, entries, dismissed, onDismiss }) {
+  const tip = useTip('ernaehrung', dismissed);
   // Beim Bearbeiten: richtigen Tab + Produkt vorausfüllen
   const initTab = () => {
     if (!initialData) return 'suche';
@@ -2471,6 +2630,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries }) {
   ];
 
   return <>
+    {!initialData && <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>}
     <input ref={captureRef} type="file" accept="image/*" capture="environment"
       onChange={handleCapture} style={{display:'none'}}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
@@ -3074,7 +3234,7 @@ function SchlafForm({ add, initialData, onSave, onClose, dismissed, onDismiss, o
   const komplett=beruehrt.hours&&beruehrt.quality;
   const qualLabel=['Sehr schlecht','Schlecht','Ok','Gut','Sehr gut'];
   const [date,setDate]=useNewDate();
-  const tip = useTip('schlaf');
+  const tip = useTip('schlaf', dismissed);
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
@@ -3096,7 +3256,7 @@ function SchrittForm({ add, initialData, onSave, onClose, dismissed, onDismiss, 
   const [ok,meldung]=usePruefung();
   const [steps,setS]=useState(initialData?String(initialData.steps):''); const [note,setN]=useState(initialData?initialData.note||'':'');
   const [date,setDate]=useNewDate();
-  const tip = useTip('schritte');
+  const tip = useTip('schritte', dismissed);
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
@@ -3129,7 +3289,7 @@ function HerzForm({ add, initialData, onSave, onClose, dismissed, onDismiss, onS
   const [context,setCtx]=useState(initialData?.context||'Ruhe');
   const [note,setN]=useState(initialData?.note||'');
   const [date,setDate]=useNewDate();
-  const tip = useTip('herz');
+  const tip = useTip('herz', dismissed);
   const cls=bpm&&(context==='Ruhe'||context==='Aufwachen')?classifyHR(+bpm):null;
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -3168,7 +3328,7 @@ function BlutdruckForm({ add, initialData, onSave, onClose, dismissed, onDismiss
   const [pulse,setPulse]=useState(initialData?.pulse?String(initialData.pulse):'');
   const [note,setN]=useState(initialData?.note||'');
   const [date,setDate]=useNewDate();
-  const tip = useTip('blutdruck');
+  const tip = useTip('blutdruck', dismissed);
   const cls=(sys&&dia)?classifyBP(+sys,+dia):null;
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -3199,7 +3359,7 @@ function BlutdruckForm({ add, initialData, onSave, onClose, dismissed, onDismiss
 }
 
 // ── KoerpermassForm ────────────────────────────────────────────────────────────
-function KoerpermassForm({ add, initialData, onSave, onClose, onSaved }) {
+function KoerpermassForm({ add, initialData, onSave, onClose, onSaved, dismissed, onDismiss }) {
   const [ok,meldung]=usePruefung();
   const [taille,setT]=useState(initialData?String(initialData.taille||''):'');
   const [hufte,setH]=useState(initialData?String(initialData.hufte||''):'');
@@ -3207,12 +3367,14 @@ function KoerpermassForm({ add, initialData, onSave, onClose, onSaved }) {
   const [arm,setAr]=useState(initialData?String(initialData.arm||''):'');
   const [note,setN]=useState(initialData?.note||'');
   const [date,setDate]=useNewDate();
+  const tip = useTip('koerpermass', dismissed);
   const whr=(taille&&hufte)?+(+taille/+hufte).toFixed(2):null;
   const sexW=store.get('settings')?.sex;
   const whrGrenze=sexW==='m'?0.90:sexW==='f'?0.85:null;
   const whrLabel=whr?(whrGrenze==null?'Erhöht ab 0,90 (Männer) bzw. 0,85 (Frauen)':whr<whrGrenze?'Gut':'Erhöhtes Risiko'):null;
   const whrFarbe=whr&&whrGrenze!=null?(whr<whrGrenze?C.success:C.danger):C.muted;
   return <>
+    {!initialData && <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>}
     {!initialData&&<DatePickerField value={date} onChange={setDate}/>}
     <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
       {[['Taille (cm)',taille,setT],['Hüfte (cm)',hufte,setH],['Brust (cm)',brust,setBr],['Arm (cm)',arm,setAr]].map(([l,v,fn])=>(
@@ -5307,7 +5469,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.4' },
+        { label:'Version',          value: 'v9.5' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -6665,12 +6827,12 @@ function App() {
             {activeForm==='gewicht'    && <GewichtForm    add={add} settings={settings} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
             {activeForm==='sport'      && <SportForm      add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast} lastWeight={lastWeight}/>}
             {activeForm==='stimmung'   && <StimmungForm   add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
-            {activeForm==='ernaehrung' && <ErrorBoundary><ErnaehrungForm add={add} entries={entries}/></ErrorBoundary>}
+            {activeForm==='ernaehrung' && <ErrorBoundary><ErnaehrungForm add={add} entries={entries} dismissed={dismissed} onDismiss={dismiss}/></ErrorBoundary>}
             {activeForm==='schlaf'     && <SchlafForm     add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
             {activeForm==='schritte'   && <SchrittForm    add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
             {activeForm==='herz'        && <HerzForm       add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
             {activeForm==='blutdruck'   && <BlutdruckForm  add={add} dismissed={dismissed} onDismiss={dismiss} onSaved={showSaveToast}/>}
-            {activeForm==='koerpermass' && <KoerpermassForm add={add} onSaved={showSaveToast}/>}
+            {activeForm==='koerpermass' && <KoerpermassForm add={add} onSaved={showSaveToast} dismissed={dismissed} onDismiss={dismiss}/>}
             {activeForm==='zyklus'      && <ZyklusForm add={add} entries={entries} onSaved={showSaveToast}/>}
           </div>
         : null}
@@ -7490,7 +7652,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.4</span>
+          <span>v9.5</span>
         </div>
       </header>
 
