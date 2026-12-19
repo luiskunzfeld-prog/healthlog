@@ -22,8 +22,24 @@ const ACCENT_PRESETS = [
   {label:'Nebel',     color:'#8A9EB4'},
 ];
 
+// ── Einheiten (v9.10) ─────────────────────────────────────────────────────────
+// Gespeichert wird immer in kg und cm. Nur Anzeige und Eingabe wechseln auf lb und Zoll.
+const IMP = (()=>{
+  let u=null; try { u=(JSON.parse(localStorage.getItem('settings')||'null')||{}).units||null; } catch {}
+  if (u==='imperial') return true;
+  if (u==='metric') return false;
+  return /^en(-US|-PR|-LR)?$/i.test((typeof navigator!=='undefined' && navigator.language) || '');
+})();
+const LB_PRO_KG = 2.2046226218, CM_PRO_ZOLL = 2.54;
+const wU = IMP ? 'lb' : 'kg', lU = IMP ? 'in' : 'cm';
+const istZahl = v => v!=null && v!=='' && Number.isFinite(+v);
+const wAnz = kg => !IMP || !istZahl(kg) ? kg : +(kg*LB_PRO_KG).toFixed(1);
+const wEin = v => IMP ? +(+v/LB_PRO_KG).toFixed(2) : +v;
+const lAnz = cm => !IMP || !istZahl(cm) ? cm : +(cm/CM_PRO_ZOLL).toFixed(1);
+const lEin = v => IMP ? +(+v*CM_PRO_ZOLL).toFixed(2) : +v;
+
 const METRICS = {
-  gewicht:    { label:'Gewicht',   unit:'kg',      color:C.accent  },
+  gewicht:    { label:'Gewicht',   unit:wU,        color:C.accent  },
   sport:      { label:'Sport',     unit:'min',     color:C.sport   },
   stimmung:   { label:'Stimmung',  unit:'/10',     color:C.mood    },
   ernaehrung: { label:'Ernährung', unit:'ml',      color:C.water   },
@@ -31,7 +47,7 @@ const METRICS = {
   schritte:   { label:'Schritte',  unit:'Schr.',   color:C.steps   },
   herz:       { label:'Herzfrequenz', unit:'bpm',  color:C.heart   },
   blutdruck:  { label:'Blutdruck', unit:'mmHg',    color:C.bp      },
-  koerpermass:{ label:'Körpermaße',unit:'cm',      color:C.mass    },
+  koerpermass:{ label:'Körpermaße',unit:lU,        color:C.mass    },
   zyklus:     { label:'Zyklus',    unit:'Phase',   color:C.zyklus  },
 };
 
@@ -176,7 +192,7 @@ const stableJSON = v => Array.isArray(v) ? '['+v.map(stableJSON).join(',')+']'
   : v && typeof v==='object' ? '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stableJSON(v[k])).join(',')+'}'
   : JSON.stringify(v) ?? 'null';
 const entryKey = e => `${e.type}|${e.date}|${stableJSON(e.data)}`;
-const KURZ = {gewicht:'in kg', sport:'Art und Dauer', stimmung:'mit Energie und Stress', ernaehrung:'Essen und Wasser', schlaf:'Dauer und Qualität', schritte:'Anzahl am Tag', herz:'Puls in bpm', blutdruck:'in mmHg', koerpermass:'Umfang in cm', zyklus:'Phase und Symptome'};
+const KURZ = {gewicht:'in '+wU, sport:'Art und Dauer', stimmung:'mit Energie und Stress', ernaehrung:'Essen und Wasser', schlaf:'Dauer und Qualität', schritte:'Anzahl am Tag', herz:'Puls in bpm', blutdruck:'in mmHg', koerpermass:'Umfang in cm', zyklus:'Phase und Symptome'};
 // Weitere Bereiche (standardmäßig aus, damit es übersichtlich bleibt): Ernährung, Blutdruck, Zyklus.
 // Sichtbar, wenn der Nutzer sie eingeschaltet hat (settings.bereiche) oder schon Einträge dazu existieren.
 const WEITERE_BEREICHE = ['ernaehrung','blutdruck','zyklus'];
@@ -1019,7 +1035,7 @@ const CORR_FACTORS = {
   water:        { label:'Wasser',           unit:'ml',   color:'#B4ACA0', group:'ernährung'},
   steps:        { label:'Schritte',         unit:'',     color:'#7A9080', group:'aktivität'},
   heartRate:    { label:'Herzfrequenz',     unit:'bpm',  color:'#D07878', group:'vitalwerte'},
-  weight:       { label:'Gewicht',          unit:'kg',   color:'#C8B89A', group:'körper'  },
+  weight:       { label:'Gewicht',          unit:wU,     color:'#C8B89A', group:'körper'  },
 };
 
 // Die Ziel-Variablen für Korrelationsberechnung
@@ -1151,7 +1167,7 @@ function wochenbericht(matrix, heute) {
 
   // Gewicht: letzter Wert der Woche gegen letzten der Vorwoche
   const gw = ab => tage(ab,7).find(r=>r?.weight!=null)?.weight;
-  const gewicht = gw(0)!=null ? { wert:gw(0), diff: gw(7)!=null ? Math.round((gw(0)-gw(7))*10)/10 : null } : null;
+  const gewicht = gw(0)!=null ? { wert:wAnz(gw(0)), diff: gw(7)!=null ? Math.round((wAnz(gw(0))-wAnz(gw(7)))*10)/10 : null } : null;
 
   // Eine Beobachtung aus 4 Wochen: Nächte ab 7 Std gegen kürzere
   let schlaf = null;
@@ -1188,7 +1204,7 @@ async function zeichneKarte(b, streak, wahl, heute) {
     if (!wahl[g.id] || !g.felder) return;
     b.zeilen.filter(z=>g.felder.includes(z.feld)).forEach(z=>zeilen.push({ name:tr(z.name), text:wert(z), diff:z.diff, farbe:z.gut==null?C.hint:z.gut?C.success:C.danger }));
   });
-  if (wahl.gewicht && b.gewicht) zeilen.push({ name:tr('Gewicht'), text:`${komma(b.gewicht.wert)} kg`, diff:b.gewicht.diff, farbe:C.hint });
+  if (wahl.gewicht && b.gewicht) zeilen.push({ name:tr('Gewicht'), text:`${komma(b.gewicht.wert)} ${wU}`, diff:b.gewicht.diff, farbe:C.hint });
   const mitStreak = !!wahl.streak && streak>0;
   const W=1080, zeileH=104, kopf=340, streakH=mitStreak?210:0, fuss=170;
   const H = kopf + streakH + Math.max(zeilen.length,1)*zeileH + fuss;
@@ -1301,7 +1317,7 @@ function Wochenbericht({ matrix, heute, streak=0 }) {
       Größte Veränderung: <strong>{b.groesste.name}</strong> {komma(Math.abs(b.groesste.diff))} {b.groesste.einheit==='/10'||b.groesste.einheit==='/5'?(Math.abs(b.groesste.diff)===1?'Punkt':'Punkte'):b.groesste.einheit} {b.groesste.diff>0?'mehr':'weniger'} als in der Woche davor.
     </div>}
     {b.zeilen.map(z=>zeile(z.name, `${komma(z.wert)}${z.einheit[0]==='/'?'':' '}${z.einheit}`, z.diff, z.gut==null?C.hint:z.gut?C.success:C.danger))}
-    {b.gewicht && zeile('Gewicht', `${komma(b.gewicht.wert)} kg`, b.gewicht.diff, C.hint)}
+    {b.gewicht && zeile('Gewicht', `${komma(b.gewicht.wert)} ${wU}`, b.gewicht.diff, C.hint)}
     {b.schlaf && <div style={{marginTop:10,padding:'10px 12px',borderRadius:8,background:C.cardAlt,fontSize:13,color:C.text,lineHeight:1.6}}>
       Nach mindestens 7 Std Schlaf war dein Wert für {LANG==='en'?tr(b.schlaf.name).toLowerCase():b.schlaf.name} im Schnitt {komma(Math.abs(b.schlaf.diff))} {komma(Math.abs(b.schlaf.diff))==='1'?'Punkt':'Punkte'} {b.schlaf.diff>0?'höher':'niedriger'} als nach kürzeren Nächten.
       <div style={{fontSize:11,color:C.hint,marginTop:4}}>{b.schlaf.lang} gegen {b.schlaf.kurz} Tage aus den letzten 4 Wochen. Eine Beobachtung, kein Beweis, sie kann auch Zufall sein.</div>
@@ -2155,16 +2171,16 @@ function usePruefung() {
 // ── Forms ─────────────────────────────────────────────────────────────────────
 function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, onDismiss, onSaved }) {
   const [ok,meldung]=usePruefung();
-  const [w,setW]=useState(initialData?String(initialData.weight):''); const [fat,setFat]=useState(initialData&&initialData.fat!=null?String(initialData.fat):''); const [note,setN]=useState(initialData?initialData.note||'':'');
+  const [w,setW]=useState(initialData?String(wAnz(initialData.weight)):''); const [fat,setFat]=useState(initialData&&initialData.fat!=null?String(initialData.fat):''); const [note,setN]=useState(initialData?initialData.note||'':'');
   const [date,setDate]=useNewDate();
   const tip = useTip('gewicht', dismissed);
-  const b  = w ? calcBMI(+w,settings.height) : null;
+  const b  = w ? calcBMI(wEin(w),settings.height) : null;
   const bl = b ? (b<18.5?'Untergewicht':b<25?'Normalgewicht':b<30?'Übergewicht':'Adipositas') : '';
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
     {!initialData && <DatePickerField value={date} onChange={setDate}/>}
-    <label style={ST.lbl}>Gewicht (kg)</label>
-    <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder="70.5" value={w} onChange={e=>setW(e.target.value)} />
+    <label style={ST.lbl}>{`Gewicht (${wU})`}</label>
+    <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder={IMP?'155.5':'70.5'} value={w} onChange={e=>setW(e.target.value)} />
     {b&&<div style={{fontSize:12,color:b>=18.5&&b<25?C.success:C.accent,marginTop:-8,marginBottom:12}}>BMI {zahl(b)} — {bl}</div>}
     <label style={ST.lbl}>Körperfett %
       <TipTooltip text="Heimwaagen schätzen Körperfett nur grob. Nimm den Wert eher für den Verlauf als absolut."/>
@@ -2173,10 +2189,10 @@ function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, o
     <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder="18.0" value={fat} onChange={e=>setFat(e.target.value)} />
     <label style={ST.lbl}>Notiz</label>
     <input style={ST.inp} placeholder="optional" value={note} onChange={e=>setN(e.target.value)} />
-    <div style={{fontSize:11,color:C.muted,marginBottom:14}}>{settings.height ? `Körpergröße: ${settings.height} cm` : 'Für den BMI: Körpergröße im Profil eintragen (oben rechts).'}</div>
+    <div style={{fontSize:11,color:C.muted,marginBottom:14}}>{settings.height ? `Körpergröße: ${lAnz(settings.height)} ${lU}` : 'Für den BMI: Körpergröße im Profil eintragen (oben rechts).'}</div>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
     {meldung}
-    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; if(!ok([['Gewicht (kg)',w,20,400],['Körperfett (%)',fat,2,75]]))return; const d={weight:+w,fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
+    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; if(!ok([[`Gewicht (${wU})`,w,wAnz(20),wAnz(400)],['Körperfett (%)',fat,2,75]]))return; const d={weight:wEin(w),fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
   </>;
 }
 
@@ -2222,7 +2238,7 @@ function SportForm({ add, initialData, onSave, onClose, dismissed, onDismiss, on
       return <div style={{fontSize:11,color:C.sport,marginBottom:8,padding:'7px 10px',
         background:`${C.sport}10`,borderRadius:7,border:`1px solid ${C.sport}25`}}>
         Schätzung: <strong>{est} kcal</strong> verbrannt
-        <span style={{color:C.muted}}> · {Math.round(kg)}kg × {Math.round((MET_MAP[st]||5)*sportFaktor(int)*10)/10} MET × {dur}min</span>
+        <span style={{color:C.muted}}> · {Math.round(wAnz(kg))}{wU} × {Math.round((MET_MAP[st]||5)*sportFaktor(int)*10)/10} MET × {dur}min</span>
         <button onClick={()=>setCal(String(est))} style={{marginLeft:8,fontSize:10,color:C.sport,
           background:'none',border:`1px solid ${C.sport}50`,borderRadius:5,padding:'2px 8px',cursor:'pointer'}}>
           Übernehmen
@@ -3568,10 +3584,10 @@ function BlutdruckForm({ add, initialData, onSave, onClose, dismissed, onDismiss
 // ── KoerpermassForm ────────────────────────────────────────────────────────────
 function KoerpermassForm({ add, initialData, onSave, onClose, onSaved, dismissed, onDismiss }) {
   const [ok,meldung]=usePruefung();
-  const [taille,setT]=useState(initialData?String(initialData.taille||''):'');
-  const [hufte,setH]=useState(initialData?String(initialData.hufte||''):'');
-  const [brust,setBr]=useState(initialData?String(initialData.brust||''):'');
-  const [arm,setAr]=useState(initialData?String(initialData.arm||''):'');
+  const [taille,setT]=useState(initialData?String(initialData.taille ? lAnz(initialData.taille) : ''):'');
+  const [hufte,setH]=useState(initialData?String(initialData.hufte ? lAnz(initialData.hufte) : ''):'');
+  const [brust,setBr]=useState(initialData?String(initialData.brust ? lAnz(initialData.brust) : ''):'');
+  const [arm,setAr]=useState(initialData?String(initialData.arm ? lAnz(initialData.arm) : ''):'');
   const [note,setN]=useState(initialData?.note||'');
   const [date,setDate]=useNewDate();
   const tip = useTip('koerpermass', dismissed);
@@ -3584,7 +3600,7 @@ function KoerpermassForm({ add, initialData, onSave, onClose, onSaved, dismissed
     {!initialData && <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>}
     {!initialData&&<DatePickerField value={date} onChange={setDate}/>}
     <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
-      {[['Taille (cm)',taille,setT],['Hüfte (cm)',hufte,setH],['Brust (cm)',brust,setBr],['Arm (cm)',arm,setAr]].map(([l,v,fn])=>(
+      {[[`Taille (${lU})`,taille,setT],[`Hüfte (${lU})`,hufte,setH],[`Brust (${lU})`,brust,setBr],[`Arm (${lU})`,arm,setAr]].map(([l,v,fn])=>(
         <div key={l}>
           <label style={ST.lbl}>{l}</label>
           <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder="—" value={v} onChange={e=>fn(e.target.value)}/>
@@ -3598,8 +3614,8 @@ function KoerpermassForm({ add, initialData, onSave, onClose, onSaved, dismissed
     {meldung}
     <button style={ST.btn(C.mass,'#EAE0D0')} onClick={()=>{
       if(!taille&&!hufte&&!brust&&!arm)return;
-      if(!ok([['Taille (cm)',taille,30,300],['Hüfte (cm)',hufte,30,300],['Brust (cm)',brust,30,300],['Arm (cm)',arm,10,100]]))return;
-      const d={taille:taille?+taille:null,hufte:hufte?+hufte:null,brust:brust?+brust:null,arm:arm?+arm:null,whr,note};
+      if(!ok([[`Taille (${lU})`,taille,lAnz(30),lAnz(300)],[`Hüfte (${lU})`,hufte,lAnz(30),lAnz(300)],[`Brust (${lU})`,brust,lAnz(30),lAnz(300)],[`Arm (${lU})`,arm,lAnz(10),lAnz(100)]]))return;
+      const d={taille:taille?lEin(taille):null,hufte:hufte?lEin(hufte):null,brust:brust?lEin(brust):null,arm:arm?lEin(arm):null,whr,note};
       if(onSave){onSave(d);}else{add('koerpermass',d,date);onSaved?.('Körpermaße',C.mass);}
     }}>Speichern</button>
   </>;
@@ -4069,13 +4085,13 @@ function ProductDetail({ product, barcode, onConfirm, onBack }) {
 
 function preview(e) {
   const d=e.data;
-  if(e.type==='gewicht')    return `${zahl(d.weight)} kg${d.bmi?`  ·  BMI ${zahl(d.bmi)}`:''}`;
+  if(e.type==='gewicht')    return `${zahl(wAnz(d.weight))} ${wU}${d.bmi?`  ·  BMI ${zahl(d.bmi)}`:''}`;
   if(e.type==='sport')      return `${d.sportType}  ·  ${d.duration} min`;
   if(e.type==='stimmung')   return `Stimmung ${d.mood}/10  ·  Energie ${d.energy}/10`;
   if(e.type==='ernaehrung') { const tag=d.mealTag?d.mealTag+' · ':''; if(d.productName) return `${tag}${d.productName}${d.portionLabel?' · '+d.portionLabel:d.calories?' · '+d.calories+' kcal':''}`; return d.water ? `${tag}${d.water} ml Wasser` : `${tag}${d.calories?d.calories+' kcal':'Eintrag ohne Angabe'}`; }
   if(e.type==='herz')        return `${d.bpm} bpm${d.context?' · '+d.context:''}  ·  ${d.category||''}`;
   if(e.type==='blutdruck')   return `${d.sys}/${d.dia} mmHg${d.pulse?' · '+d.pulse+' bpm':''}  ·  ${d.classification||''}`;
-  if(e.type==='koerpermass') { const parts=[]; if(d.taille)parts.push('Taille '+d.taille+'cm'); if(d.hufte)parts.push('Hüfte '+d.hufte+'cm'); if(d.whr)parts.push('WHR '+d.whr); return parts.join('  ·  ')||'Maße eingetragen'; }
+  if(e.type==='koerpermass') { const parts=[]; if(d.taille)parts.push('Taille '+lAnz(d.taille)+lU); if(d.hufte)parts.push('Hüfte '+lAnz(d.hufte)+lU); if(d.whr)parts.push('WHR '+d.whr); return parts.join('  ·  ')||'Maße eingetragen'; }
   if(e.type==='schlaf')     return `${zahl(d.hours)} Std${d.quality?`  ·  Qualität ${d.quality}/5`:''}`;
   if(e.type==='schritte')   return `${d.steps.toLocaleString(LOC)} Schritte`;
   if(e.type==='zyklus') {
@@ -4922,8 +4938,8 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
   const [step, setStep] = useState(0);
   const [sex,  setSex]  = useState(settings.sex||'m');
   const [age,  setAge]  = useState(settings.alter ? String(settings.alter) : '');
-  const [kg,   setKg]   = useState(lastWeight ? String(Math.round(lastWeight)) : '');
-  const [cm,   setCm]   = useState(String(settings.height||175));
+  const [kg,   setKg]   = useState(lastWeight ? String(Math.round(wAnz(lastWeight))) : '');
+  const [cm,   setCm]   = useState(String(Math.round(lAnz(settings.height||175))));
   const [act,  setAct]  = useState(settings.lastAct||1.55);
   const [goal, setGoal] = useState(settings.lastGoal??0);
 
@@ -4948,7 +4964,7 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
   ];
 
   const calc = () => {
-    const w=+kg, h=+cm, a=+age;
+    const w=wEin(kg), h=lEin(cm), a=+age;
     if(!w||!h||!a) return null;
     const bmr = sex==='m' ? 10*w+6.25*h-5*a+5 : 10*w+6.25*h-5*a-161;
     return Math.round(bmr * act + goal);
@@ -5002,15 +5018,15 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
         <input style={ST.inp} type="number" inputMode="numeric" placeholder="25"
           value={age} onChange={e=>setAge(e.target.value)}/>
 
-        <label style={ST.lbl}>Gewicht (kg)</label>
-        <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder="75"
+        <label style={ST.lbl}>{`Gewicht (${wU})`}</label>
+        <input style={ST.inp} type="number" step="0.1" inputMode="decimal" placeholder={IMP?'165':'75'}
           value={kg} onChange={e=>setKg(e.target.value)}/>
-        {lastWeight&&<Hint text={`Aus letztem Eintrag: ${Math.round(lastWeight)} kg`}/>}
+        {lastWeight&&<Hint text={`Aus letztem Eintrag: ${Math.round(wAnz(lastWeight))} ${wU}`}/>}
 
-        <label style={ST.lbl}>Körpergröße (cm)</label>
-        <input style={ST.inp} type="number" inputMode="numeric" placeholder="175"
+        <label style={ST.lbl}>{`Körpergröße (${lU})`}</label>
+        <input style={ST.inp} type="number" inputMode="numeric" placeholder={IMP?'69':'175'}
           value={cm} onChange={e=>setCm(e.target.value)}/>
-        {settings.height&&<Hint text={`Aus Einstellungen: ${settings.height} cm`}/>}
+        {settings.height&&<Hint text={`Aus Einstellungen: ${Math.round(lAnz(settings.height))} ${lU}`}/>}
       </>}
 
       {/* ── Schritt 1: Aktivitätslevel ── */}
@@ -5053,7 +5069,7 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
       {step===3&&<>
         {result ? (()=>{
           // ── Makros berechnen ──────────────────────────────────────────────
-          const computed = berechneMakros(result, +kg, goal);
+          const computed = berechneMakros(result, wEin(kg), goal);
           // Finale Werte: Override hat Vorrang, sonst berechneter Wert
           const final = computed ? {
             protein: mo.protein ?? computed.protein,
@@ -5067,9 +5083,9 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
 
           // ── Makro-Karte ───────────────────────────────────────────────────
           const MACRO_DEF = [
-            { key:'protein', label:'Eiweiß',        unit:'g',  color:C.sport,   hint:`${(+kg*1.8).toFixed(0)}–${(+kg*2.2).toFixed(0)}g als Richtwert bei Krafttraining` },
+            { key:'protein', label:'Eiweiß',        unit:'g',  color:C.sport,   hint:`${(wEin(kg)*1.8).toFixed(0)}–${(wEin(kg)*2.2).toFixed(0)}g als Richtwert bei Krafttraining` },
             { key:'carbs',   label:'Kohlenhydrate',  unit:'g',  color:C.water,   hint:'Rest-Kalorien nach Protein + Fett' },
-            { key:'fat',     label:'Fett',           unit:'g',  color:C.mood,    hint:`Min. ${Math.round(+kg*0.8)}g (0.8g/kg KG)` },
+            { key:'fat',     label:'Fett',           unit:'g',  color:C.mood,    hint:`Min. ${Math.round(wEin(kg)*0.8)}g (0.8g/kg KG)` },
             { key:'fiber',   label:'Ballaststoffe',  unit:'g',  color:C.success, hint:'DGE: min. 30g/Tag' },
           ];
 
@@ -5097,11 +5113,11 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
                 {[
                   [sex==='m'?'♂':'♀', ''],
                   [age, 'J.'],
-                  [Math.round(+kg), 'kg'],
-                  [cm, 'cm'],
+                  [Math.round(+kg), wU],
+                  [cm, lU],
                   [ACT_LEVELS.find(a=>a.val===act)?.label, ''],
                   [GOALS.find(g=>g.val===goal)?.label, ''],
-                  ['BMR: '+Math.round(sex==='m'?10*+kg+6.25*+cm-5*+age+5:10*+kg+6.25*+cm-5*+age-161), 'kcal'],
+                  ['BMR: '+Math.round(sex==='m'?10*wEin(kg)+6.25*lEin(cm)-5*+age+5:10*wEin(kg)+6.25*lEin(cm)-5*+age-161), 'kcal'],
                 ].map(([v,u],i)=> v ? (
                   <span key={i} style={{fontSize:11,padding:'2px 8px',borderRadius:6,
                     background:`${C.accent}14`,color:C.muted}}>
@@ -5503,7 +5519,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
 
   // Speichern → Draft in settings schreiben, kurzes Feedback zeigen
   const commitEdit = (id) => {
-    setSettings(s => ({...s, ...draft}));
+    setSettings(s => ({...s, ...Object.fromEntries(Object.entries(draft).filter(([k])=>k[0]!=='_'))}));
     setEditSec(null);
     setDraft({});
     setSaved(id);
@@ -5549,29 +5565,29 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
       title: 'Körperdaten',
       summary: s => {
         const parts = [];
-        if (s.height) parts.push(`${s.height} cm`);
+        if (s.height) parts.push(`${Math.round(lAnz(s.height))} ${lU}`);
         if (s.alter)  parts.push(`${s.alter} J.`);
         const w = lastWeight || s.startWeight;
-        if (w) parts.push(`${w} kg`);
+        if (w) parts.push(`${wAnz(w)} ${wU}`);
         return parts.length ? parts.join(' · ') : 'Noch keine Angaben';
       },
       viewRows: s => {
         const w = lastWeight || s.startWeight;
         const bmi = w && s.height ? calcBMI(w, s.height) : null;
         return [
-          { label:'Körpergröße',  value: s.height  ? `${s.height} cm`   : '—' },
+          { label:'Körpergröße',  value: s.height  ? `${Math.round(lAnz(s.height))} ${lU}`   : '—' },
           { label:'Alter',        value: s.alter   ? `${s.alter} Jahre` : '—' },
-          { label:'Startgewicht', value: s.startWeight ? `${s.startWeight} kg` : '—' },
-          { label:'Aktuell',      value: lastWeight ? `${zahl(lastWeight)} kg` : '—' },
-          { label:'Zielgewicht',  value: s.zielgewicht ? `${s.zielgewicht} kg` : '—' },
+          { label:'Startgewicht', value: s.startWeight ? `${wAnz(s.startWeight)} ${wU}` : '—' },
+          { label:'Aktuell',      value: lastWeight ? `${zahl(wAnz(lastWeight))} ${wU}` : '—' },
+          { label:'Zielgewicht',  value: s.zielgewicht ? `${wAnz(s.zielgewicht)} ${wU}` : '—' },
           { label:'BMI',          value: bmi ? zahl(bmi) : '—', highlight: bmi ? (bmi<18.5?C.danger:bmi<25?C.success:bmi<30?C.accent:C.danger) : null },
         ];
       },
       editFields: [
-        { key:'height',       label:'Körpergröße (cm)',  type:'number', mode:'numeric',  placeholder:'175', step:'1' },
+        { key:'height',       label:`Körpergröße (${lU})`,  type:'number', mode:'numeric',  placeholder:IMP?'69':'175', step:'1', conv:'l' },
         { key:'alter',        label:'Alter (Jahre)',      type:'number', mode:'numeric',  placeholder:'25',  step:'1' },
-        { key:'startWeight',  label:'Startgewicht (kg)',  type:'number', mode:'decimal',  placeholder:'70',  step:'0.1' },
-        { key:'zielgewicht',  label:'Zielgewicht (kg)',   type:'number', mode:'decimal',  placeholder:'kein Ziel', step:'0.1' },
+        { key:'startWeight',  label:`Startgewicht (${wU})`,  type:'number', mode:'decimal',  placeholder:IMP?'154':'70',  step:'0.1', conv:'w' },
+        { key:'zielgewicht',  label:`Zielgewicht (${wU})`,   type:'number', mode:'decimal',  placeholder:'kein Ziel', step:'0.1', conv:'w' },
       ],
     },
 
@@ -5676,7 +5692,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.9' },
+        { label:'Version',          value: 'v9.10' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5800,7 +5816,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
       return (
         <div key={field.key} style={{marginBottom:14}}>
           <div style={{fontSize:10,color:C.muted,letterSpacing:0.6,marginBottom:8}}>
-            Automatisch berechnet für {kcal} kcal · {w} kg
+            Automatisch berechnet für {kcal} kcal · {wAnz(w)} {wU}
           </div>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:6,marginBottom:8}}>
             {[
@@ -5830,6 +5846,20 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
             style={{...ST.outbtn(C.water),padding:'8px 0',fontSize:12,width:'100%'}}>
             ✦ Alle automatisch übernehmen
           </button>
+        </div>
+      );
+    }
+
+    // Gewicht und Größe in lb und Zoll: Eingabe in der Anzeigeeinheit, gespeichert wird kg und cm
+    if (IMP && field.conv) {
+      const umr = field.conv==='w' ? [wAnz,wEin] : [lAnz,lEin];
+      const roh = draft['_'+field.key] != null ? draft['_'+field.key] : (settings[field.key]!=null ? String(umr[0](settings[field.key])) : '');
+      return (
+        <div key={field.key} style={{marginBottom:14}}>
+          <label style={ST.lbl}>{field.label}</label>
+          <input style={{...ST.inp,marginBottom:0}} type="number" inputMode={field.mode||undefined} step={field.step||undefined}
+            placeholder={field.placeholder||''} value={roh}
+            onChange={e=>{ const r=e.target.value; setDraft(dr=>({...dr,['_'+field.key]:r,[field.key]:r===''?null:(umr[1](r)||0)})); }}/>
         </div>
       );
     }
@@ -6109,6 +6139,23 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
               }} style={{flex:1,padding:'10px 0',borderRadius:10,border:`1px solid ${aktiv?C.accent:C.border}`,background:aktiv?C.accent+'22':'transparent',color:aktiv?C.accent:C.muted,fontSize:13,fontWeight:aktiv?700:500,cursor:'pointer',fontFamily:'inherit'}}>{t}</button>;
             })}
           </div>
+        </div>
+
+        <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:'14px 16px',marginTop:10}}>
+          <div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:10}}>Einheiten / Units</div>
+          <div style={{display:'flex',gap:8}}>
+            {[[null,'Auto'],['metric','Metrisch (kg, cm)'],['imperial','Imperial (lb, in)']].map(([k,t])=>{
+              const aktiv=(settings.units||null)===k;
+              return <button key={t} onClick={()=>{
+                if (aktiv) return;
+                const neu={...(store.get('settings')||{}),...settings};
+                if (k) neu.units=k; else delete neu.units;
+                store.set('settings',neu);
+                location.reload();
+              }} style={{flex:1,padding:'10px 4px',borderRadius:10,border:`1px solid ${aktiv?C.accent:C.border}`,background:aktiv?C.accent+'22':'transparent',color:aktiv?C.accent:C.muted,fontSize:12,fontWeight:aktiv?700:500,cursor:'pointer',fontFamily:'inherit'}}>{t}</button>;
+            })}
+          </div>
+          <div style={{fontSize:11,color:C.hint,marginTop:8,lineHeight:1.5}}>Gespeichert wird immer in kg und cm. Nur Anzeige und Eingabe ändern sich.</div>
         </div>
 
       </div>
@@ -6632,7 +6679,7 @@ function App() {
     ].filter(g => g.goal && g.goal > 0);
 
     const stats = [
-      {label:'Gewicht',  val:todayW,       unit:todayW&&calcBMI(todayW,settings.height)?`BMI ${zahl(calcBMI(todayW,settings.height))}`:todayW?'kg':'—', clr:C.accent},
+      {label:'Gewicht',  val:wAnz(todayW),       unit:todayW&&calcBMI(todayW,settings.height)?`BMI ${zahl(calcBMI(todayW,settings.height))}`:todayW?wU:'—', clr:C.accent},
       {label:'Stimmung', val:todayM,       unit:todayM?'/10':'—',   clr:C.mood},
       {label:'Schlaf',   val:todaySl,      unit:todaySl?'Std':'—',  clr:C.sleep},
       {label:'Herzfrq.', val:todayHerz,    unit:todayHerz?'bpm':'—',clr:C.heart},
@@ -6848,9 +6895,9 @@ function App() {
 
           {/* ── Gewichtsziel ── */}
           {settings.zielgewicht && todayW && (()=>{
-            const diff = +(todayW - settings.zielgewicht).toFixed(1);
+            const diff = +(wAnz(todayW) - wAnz(settings.zielgewicht)).toFixed(1);
             const absDiff = Math.abs(diff);
-            const reached = absDiff < 0.5;
+            const reached = absDiff < (IMP?1:0.5);
             const color = reached ? C.success : diff > 0 ? C.accent : C.sport;
             return (
               <div style={{...ST.card,padding:'12px 16px',marginBottom:10,
@@ -6861,14 +6908,14 @@ function App() {
                     <div style={{fontSize:13,color:C.text}}>
                       {reached
                         ? <span style={{color:C.success,fontWeight:600}}>Ziel erreicht!</span>
-                        : <><span style={{color,fontWeight:600}}>{absDiff} kg</span>
-                           <span style={{color:C.muted}}> noch {diff>0?'abnehmen':'zunehmen'} bis {settings.zielgewicht} kg</span></>
+                        : <><span style={{color,fontWeight:600}}>{absDiff} {wU}</span>
+                           <span style={{color:C.muted}}> noch {diff>0?'abnehmen':'zunehmen'} bis {wAnz(settings.zielgewicht)} {wU}</span></>
                       }
                     </div>
                   </div>
                   <div style={{textAlign:'right'}}>
-                    <div style={{fontSize:20,fontWeight:700,color,lineHeight:1}}>{todayW}</div>
-                    <div style={{fontSize:10,color:C.muted,marginTop:2}}>kg</div>
+                    <div style={{fontSize:20,fontWeight:700,color,lineHeight:1}}>{wAnz(todayW)}</div>
+                    <div style={{fontSize:10,color:C.muted,marginTop:2}}>{wU}</div>
                   </div>
                 </div>
               </div>
@@ -7078,7 +7125,7 @@ function App() {
 
   // ── Verlauf ────────────────────────────────────────────────────────────────
   function Verlauf() {
-    const wAvg  = avg(gwE.map(e=>e.data.weight));
+    const wAvg  = wAnz(avg(gwE.map(e=>e.data.weight)));
     const sSum  = spE.reduce((a,e)=>a+e.min,0);
     const mAvg  = avg(stE.map(e=>e.data.mood));
     const wlAvg = avg(wtE.map(e=>e.ml));
@@ -7087,7 +7134,7 @@ function App() {
     const calAvg= calE.length?Math.round(calE.reduce((a,e)=>a+e.kcal,0)/calE.length):null;
 
     const CHART_DEFS = [
-      { id:'gewicht',   title:'Gewichtsverlauf (kg)',        color:C.accent,  hasData:!!gwE.length },
+      { id:'gewicht',   title:`Gewichtsverlauf (${wU})`,        color:C.accent,  hasData:!!gwE.length },
       { id:'sport',     title:'Sportaktivität (Minuten)',    color:C.sport,   hasData:!!spE.length },
       { id:'stimmung',  title:'Stimmung, Energie & Stress',  color:C.mood,    hasData:!!stE.length },
       { id:'wasser',    title:'Wasseraufnahme (ml / Tag)',   color:C.water,   hasData:!!wtE.length },
@@ -7096,7 +7143,7 @@ function App() {
       { id:'kalorien',  title:'Kalorien (kcal)',             color:C.accent,  hasData:!!calE.length },
       { id:'herz',      title:'Herzfrequenz (bpm)',          color:C.heart,   hasData:!!herzE.length },
       { id:'blutdruck', title:'Blutdruck (mmHg)',            color:C.bp,      hasData:!!bpE.length },
-      { id:'koerper',   title:'Körpermaße (cm)',             color:C.mass,    hasData:!!massE.length },
+      { id:'koerper',   title:`Körpermaße (${lU})`,             color:C.mass,    hasData:!!massE.length },
       { id:'zyklus',    title:'Zyklus & BBT',                color:C.zyklus,  hasData:!!zyklusE.length },
     ];
 
@@ -7132,8 +7179,8 @@ function App() {
       switch(id) {
         case 'gewicht': {
           const avV = wAvg;
-          const ds = withAvg([{label:'Gewicht (kg)',data:gwE.map(e=>e.data.weight),color:col,fill:cType==='area'}], opts.showAvg?avV:null, col);
-          return <ChartCard {...cc} key="gewicht" title="Gewichtsverlauf (kg)" color={col} empty={!gwE.length} stat={wAvg?`Ø ${zahl(wAvg)} kg`:null} avgVal={avV}>
+          const ds = withAvg([{label:`Gewicht (${wU})`,data:gwE.map(e=>wAnz(e.data.weight)),color:col,fill:cType==='area'}], opts.showAvg?avV:null, col);
+          return <ChartCard {...cc} key="gewicht" title={`Gewichtsverlauf (${wU})`} color={col} empty={!gwE.length} stat={wAvg?`Ø ${zahl(wAvg)} ${wU}`:null} avgVal={avV}>
             <CJSChart type={cType||'line'} height={170} labels={gwE.map(e=>fmtD(e.date))} datasets={ds}/>
           </ChartCard>;
         }
@@ -7222,13 +7269,13 @@ function App() {
           </ChartCard>;
         }
         case 'koerper': return massE.length>0 ? (() => {
-          const tAvg = massE.some(e=>e.data.taille)?Math.round(avg(massE.filter(e=>e.data.taille).map(e=>e.data.taille))*10)/10:null;
+          const tAvg = massE.some(e=>e.data.taille)?Math.round(lAnz(avg(massE.filter(e=>e.data.taille).map(e=>e.data.taille)))*10)/10:null;
           const massDs = [
-            ...(massE.some(e=>e.data.taille)?[{label:'Taille',data:massE.map(e=>e.data.taille),color:col}]:[]),
-            ...(massE.some(e=>e.data.hufte) ?[{label:'Hüfte', data:massE.map(e=>e.data.hufte), color:C.accent,dashed:true}]:[]),
-            ...(massE.some(e=>e.data.arm)   ?[{label:'Arm',   data:massE.map(e=>e.data.arm),   color:C.muted}]:[]),
+            ...(massE.some(e=>e.data.taille)?[{label:'Taille',data:massE.map(e=>lAnz(e.data.taille)),color:col}]:[]),
+            ...(massE.some(e=>e.data.hufte) ?[{label:'Hüfte', data:massE.map(e=>lAnz(e.data.hufte)), color:C.accent,dashed:true}]:[]),
+            ...(massE.some(e=>e.data.arm)   ?[{label:'Arm',   data:massE.map(e=>lAnz(e.data.arm)),   color:C.muted}]:[]),
           ];
-          return <ChartCard {...cc} key="koerper" title="Körpermaße (cm)" color={col} empty={false} stat={massE.at(-1)?.data.whr?`WHR ${massE.at(-1).data.whr}`:null} avgVal={tAvg}>
+          return <ChartCard {...cc} key="koerper" title={`Körpermaße (${lU})`} color={col} empty={false} stat={massE.at(-1)?.data.whr?`WHR ${massE.at(-1).data.whr}`:null} avgVal={tAvg}>
             <CJSChart type={cType||'line'} height={170} labels={massE.map(e=>fmtD(e.date))} datasets={massDs}/>
             <div style={{display:'flex',gap:14,marginTop:10,fontSize:11,flexWrap:'wrap'}}>
               <span style={{color:col}}>— Taille</span>
@@ -7355,24 +7402,24 @@ function App() {
     const mealIcon = {Frühstück:'🌅',Mittagessen:'☀️',Abendessen:'🌙',Snack:'🍎'};
 
     const METRIC_LINES = {
-      gewicht:    d=>[`${zahl(d.weight)} kg`,d.bmi?`BMI ${zahl(d.bmi)}`:null,d.fat?`${zahl(d.fat)}% Körperfett`:null],
+      gewicht:    d=>[`${zahl(wAnz(d.weight))} ${wU}`,d.bmi?`BMI ${zahl(d.bmi)}`:null,d.fat?`${zahl(d.fat)}% Körperfett`:null],
       sport:      d=>[`${d.sportType||'Sport'} · ${d.duration} min`,`Intensität ${d.intensity}/5`,d.calories?`${d.calories} kcal verbrannt`:null],
       stimmung:   d=>[`😊 Stimmung ${d.mood}/10`,`⚡ Energie ${d.energy}/10`,`😤 Stress ${d.stress}/10`],
       schlaf:     d=>{ const q=['','Sehr schlecht','Schlecht','Ok','Gut','Sehr gut']; return [`${zahl(d.hours)} Std Schlaf`, d.quality?`Qualität: ${q[d.quality]||d.quality}`:d.note]; },
       schritte:   d=>[`${(d.steps||0).toLocaleString(LOC)} Schritte`],
       herz:       d=>[`${d.bpm} bpm`,d.context||null,d.category||null],
       blutdruck:  d=>[`${d.sys}/${d.dia} mmHg`,d.pulse?`Puls: ${d.pulse} bpm`:null,d.classification||null],
-      koerpermass:d=>[d.taille?`Taille: ${d.taille} cm`:null,d.hufte?`Hüfte: ${d.hufte} cm`:null,d.brust?`Brust: ${d.brust} cm`:null,d.arm?`Arm: ${d.arm} cm`:null].filter(Boolean),
+      koerpermass:d=>[d.taille?`Taille: ${lAnz(d.taille)} ${lU}`:null,d.hufte?`Hüfte: ${lAnz(d.hufte)} ${lU}`:null,d.brust?`Brust: ${lAnz(d.brust)} ${lU}`:null,d.arm?`Arm: ${lAnz(d.arm)} ${lU}`:null].filter(Boolean),
     };
     const METRIC_SUMMARY = {
-      gewicht:    es=>es.map(e=>`${zahl(e.data.weight)} kg`).join(' · '),
+      gewicht:    es=>es.map(e=>`${zahl(wAnz(e.data.weight))} ${wU}`).join(' · '),
       sport:      es=>`${es.reduce((s,e)=>s+(e.data.duration||0),0)} min · ${[...new Set(es.map(e=>e.data.sportType))].filter(Boolean).join(', ')}`,
       stimmung:   es=>`Stimmung Ø ${(es.reduce((s,e)=>s+(e.data.mood||0),0)/es.length).toLocaleString(LOC,{maximumFractionDigits:1})}/10`,
       schlaf:     es=>`${zahl(es[0]?.data.hours)} Std Schlaf`,
       schritte:   es=>`${es.reduce((s,e)=>s+(e.data.steps||0),0).toLocaleString(LOC)} Schritte`,
       herz:       es=>`${es.map(e=>e.data.bpm).join(', ')} bpm`,
       blutdruck:  es=>`${es[0]?.data.sys}/${es[0]?.data.dia} mmHg`,
-      koerpermass:es=>{ const d=es[0]?.data; return [d?.taille?`Taille ${d.taille}cm`:null,d?.hufte?`Hüfte ${d.hufte}cm`:null,d?.whr?`WHR ${d.whr}`:null].filter(Boolean).join(' · ')||'Maße eingetragen'; },
+      koerpermass:es=>{ const d=es[0]?.data; return [d?.taille?`Taille ${lAnz(d.taille)}${lU}`:null,d?.hufte?`Hüfte ${lAnz(d.hufte)}${lU}`:null,d?.whr?`WHR ${d.whr}`:null].filter(Boolean).join(' · ')||'Maße eingetragen'; },
     };
 
     const EditDel = ({e}) => (
@@ -7889,7 +7936,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.9</span>
+          <span>v9.10</span>
         </div>
       </header>
 

@@ -437,3 +437,19 @@ window.EN_PAIRS.push(
 ["½ Tafel (50g)","½ bar (50g)"]
 );
 window.EN_FOOD_SYN={"Haferflocken": "oatmeal oats porridge", "Müsli (klassisch)": "cereal", "Toastbrot": "toast white bread", "Vollkornbrot": "whole wheat bread rye brown bread", "Brötchen (hell)": "bun bread roll bagel", "Pfannkuchen": "crepes crepe flapjacks", "Ei (gekocht)": "eggs boiled egg", "Vollmilch (3,5%)": "milk full fat", "Fettarme Milch (1,5%)": "skim milk semi skimmed 2% milk", "Joghurt (3,5%)": "yoghurt plain yogurt", "Quark (Magerquark)": "curd cheese cottage cheese", "Frischkäse (Doppelrahm)": "philadelphia soft cheese", "Sahne (30%)": "heavy cream whipping cream", "Hähnchenbrust (roh)": "chicken poultry", "Hähnchenbrust (gegart)": "chicken poultry grilled chicken", "Rinderhack (20% Fett)": "beef mince minced meat hamburger", "Lachs (roh)": "fish", "Thunfisch (Dose, Wasser)": "tuna fish canned fish", "Kochschinken": "ham", "Pasta (roh)": "noodles spaghetti macaroni", "Pasta (gekocht)": "noodles spaghetti macaroni", "Reis (roh)": "rice uncooked", "Reis (gekocht)": "rice cooked", "Kartoffeln (roh)": "potato", "Kartoffeln (gekocht)": "potato mashed boiled", "Pommes Frites": "fries chips", "Burger (klassisch)": "hamburger cheeseburger", "Döner Kebab": "kebab shawarma gyro", "Spaghetti Bolognese": "spaghetti bolognaise meat sauce", "Schnitzel (paniert)": "cutlet breaded", "Caesar Salat": "salad", "Gemischter Salat": "green salad", "Möhren / Karotten": "carrot", "Paprika (rot)": "pepper capsicum red pepper", "Champignons": "mushroom", "Erdbeeren": "strawberry", "Himbeeren": "raspberry", "Blaubeeren": "blueberry bilberry", "Trauben": "grape", "Melone (Wassermelone)": "watermelon", "Melone (Honigmelone)": "honeydew cantaloupe", "Mandeln": "almond", "Walnüsse": "walnut", "Cashewkerne": "cashew nuts", "Erdnussbutter": "peanut butter", "Kaffee (schwarz)": "espresso americano", "Kaffee mit Milch": "white coffee flat white", "Orangensaft (frisch)": "oj juice", "Apfelsaft": "juice", "Cola": "coke soda pepsi", "Cola Zero / Light": "diet coke coke zero diet soda", "Bier (5%)": "lager pilsner", "Proteinshake (Wasser)": "whey shake", "Proteinshake (Milch)": "whey shake", "Haferdrink": "oat milk", "Schokolade (Vollmilch)": "chocolate bar", "Schokolade (Zartbitter)": "dark chocolate bar", "Gummibärchen": "gummies haribo candy sweets", "Chips (Kartoffel)": "crisps", "Müsliriegel": "granola bar cereal bar", "Proteinriegel": "protein bar", "Olivenöl": "oil", "Tofu (natur)": "bean curd", "Linsen (gekocht)": "lentil", "Kichererbsen (Dose)": "garbanzo hummus", "Schwarze Bohnen": "beans kidney beans"};
+
+// Einheiten (v9.10): Varianten mit lb und Zoll aus den vorhandenen Paaren mit kg und cm
+(function(){
+  const neu=[];
+  window.EN_PAIRS.forEach(function(p){
+    var de=p[0], en=p[1];
+    if (!/(^|[^A-Za-z\/])(kg|cm)($|[^A-Za-z])/.test(de)) return;
+    var f=function(t){ return t.replace(/(^|[^A-Za-z\/])kg(?![A-Za-z])/g,'$1lb').replace(/(^|[^A-Za-z\/])cm(?![A-Za-z])/g,'$1in'); };
+    var a=f(de), b=f(en);
+    if (a!==de) neu.push([a,b]);
+  });
+  neu.forEach(function(p){ window.EN_PAIRS.push(p); });
+})();
+window.EN_PAIRS.push(['Einheiten / Units','Units'],['Metrisch (kg, cm)','Metric (kg, cm)'],['Imperial (lb, in)','Imperial (lb, in)'],
+['Gespeichert wird immer in kg und cm. Nur Anzeige und Eingabe ändern sich.','Always stored in kg and cm. Only display and input change.']);
+window.EN_PAIRS.push(['Untergewicht','Underweight'],['Normalgewicht','Normal weight'],['Übergewicht','Overweight'],['Adipositas','Obesity']);
