@@ -97,8 +97,12 @@ const stableJSON = v => Array.isArray(v) ? '['+v.map(stableJSON).join(',')+']'
   : JSON.stringify(v) ?? 'null';
 const entryKey = e => `${e.type}|${e.date}|${stableJSON(e.data)}`;
 const KURZ = {gewicht:'in kg', sport:'Art und Dauer', stimmung:'mit Energie und Stress', ernaehrung:'Essen und Wasser', schlaf:'Dauer und Qualität', schritte:'Anzahl am Tag', herz:'Puls in bpm', blutdruck:'in mmHg', koerpermass:'Umfang in cm', zyklus:'Phase und Symptome'};
-// Zyklus ausblenden, wenn im Profil „Männlich“ steht und es keine Zyklus-Einträge gibt
-const sichtbareMetriken = (settings, entries) => Object.entries(METRICS).filter(([k])=>k!=='zyklus'||settings.sex!=='m'||entries.some(e=>e.type==='zyklus'));
+// Weitere Bereiche (standardmäßig aus, damit es übersichtlich bleibt): Ernährung, Blutdruck, Zyklus.
+// Sichtbar, wenn der Nutzer sie eingeschaltet hat (settings.bereiche) oder schon Einträge dazu existieren.
+const WEITERE_BEREICHE = ['ernaehrung','blutdruck','zyklus'];
+const bereichAn = (settings, entries, k) => !WEITERE_BEREICHE.includes(k) || (settings.bereiche||[]).includes(k) || entries.some(e=>e.type===k);
+const sichtbareMetriken = (settings, entries) => Object.entries(METRICS).filter(([k])=>bereichAn(settings,entries,k));
+const ausgeblendeteMetriken = (settings, entries) => WEITERE_BEREICHE.filter(k=>!bereichAn(settings,entries,k)).map(k=>[k,METRICS[k]]);
 const ONE_PER_DAY = ['gewicht','schlaf','schritte']; // nur bei Importen aus anderen Apps
 
 // ── Apple Health / Health Connect (nur in der App) ─────────────────────────────────
@@ -5469,7 +5473,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.5' },
+        { label:'Version',          value: 'v9.6' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5736,7 +5740,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         <ProfileHero/>
 
         {/* Ebene 1 + 2: Kategorien-Akkordeon */}
-        {SECTIONS.map(sec => {
+        {SECTIONS.filter(sec => sec.id!=='ziele_ern' || bereichAn(settings,entries||[],'ernaehrung')).map(sec => {
           const isOpen   = openSec  === sec.id;
           const isEdit   = editSec  === sec.id;
           const wasSaved = saved    === sec.id;
@@ -6589,9 +6593,10 @@ function App() {
           </div>
 
         </>;
+        const ernAn = bereichAn(settings,entries,'ernaehrung');
         const mehr = <>
           {/* ── Mahlzeiten heute ── */}
-          <div style={{...ST.card,padding:'14px 16px',marginBottom:10}}>
+          {ernAn && <div style={{...ST.card,padding:'14px 16px',marginBottom:10}}>
             <div style={{fontSize:10,color:C.muted,letterSpacing:0.8,textTransform:'uppercase',marginBottom:10}}>Mahlzeiten heute</div>
             <div style={{display:'flex',flexDirection:'column',gap:6}}>
               {mealData.map(m=>(
@@ -6620,7 +6625,7 @@ function App() {
                 </div>
               ))}
             </div>
-          </div>
+          </div>}
 
           {/* ── Gewichtsziel ── */}
           {settings.zielgewicht && todayW && (()=>{
@@ -6736,10 +6741,10 @@ function App() {
         </>}
           <button onClick={()=>setMehrOffen(o=>!o)} aria-expanded={mehrOffen}
             style={{width:'100%',marginTop:6,marginBottom:12,minHeight:44,borderRadius:10,border:`1px solid ${C.border}`,background:'transparent',color:C.accent,fontSize:13,fontWeight:600}}>
-            {mehrOffen?'Weniger anzeigen':'Mehr anzeigen'}<span style={{color:C.hint,fontWeight:400}}>{mehrOffen?'':' · Ziele, Mahlzeiten, Werte, Schnelleintrag'}</span>
+            {mehrOffen?'Weniger anzeigen':'Mehr anzeigen'}<span style={{color:C.hint,fontWeight:400}}>{mehrOffen?'':(ernAn?' · Ziele, Mahlzeiten, Werte, Schnelleintrag':' · Ziele, Werte, Schnelleintrag')}</span>
           </button>
           {mehrOffen && <>
-            {!nutztEssen && ringKarte}
+            {!nutztEssen && ernAn && ringKarte}
             {mehr}
             {/* ── Stats-Kacheln ── */}
       <div style={{...ST.grid2,gridTemplateColumns:'repeat(3,1fr)',marginBottom:4}}>
@@ -6813,6 +6818,19 @@ function App() {
             ))}
           </div>
         </>}
+
+      {ausgeblendeteMetriken(settings,entries).length>0 && <div style={{marginTop:activeForm?4:14}}>
+        {!activeForm && <div style={ST.secttl}>Weitere Bereiche</div>}
+        <div style={{display:'flex',flexWrap:'wrap',gap:6}}>
+          {ausgeblendeteMetriken(settings,entries).map(([k,m])=>(
+            <button key={k} onClick={()=>{setSettings(s=>({...s,bereiche:[...new Set([...(s.bereiche||[]),k])]}));setAF(k);}}
+              style={{background:'transparent',border:`1px dashed ${C.faint}`,borderRadius:999,padding:'7px 12px',fontSize:12,color:C.muted,minHeight:34}}>
+              ＋ {m.label}
+            </button>
+          ))}
+        </div>
+        {!activeForm && <div style={{fontSize:11,color:C.hint,marginTop:8,lineHeight:1.6}}>Standardmäßig aus, damit es übersichtlich bleibt. Ein Tipp schaltet den Bereich ein.</div>}
+      </div>}
 
       {activeForm
         ? <div style={ST.card}>
@@ -7652,7 +7670,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.5</span>
+          <span>v9.6</span>
         </div>
       </header>
 
