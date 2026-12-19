@@ -1,7 +1,7 @@
 const CACHE = 'vohla-v9';
 // Bibliotheken tragen die Version im Namen und ändern sich nie → direkt aus dem Speicher
 const FEST = ['./react-18.3.1.js','./react-dom-18.3.1.js','./chart-4.4.1.js','./jszip-3.10.1.js','./xlsx-0.18.5.js','./zxing.js','./zxing.wasm'];
-const APP = ['./','./app.js?v=9.6','./manifest.json','./icon-192.png'];
+const APP = ['./','./i18n-en.js?v=9.7','./app.js?v=9.7','./manifest.json','./icon-192.png'];
 
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll([...APP, ...FEST])).then(() => self.skipWaiting())

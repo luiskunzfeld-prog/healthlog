@@ -45,6 +45,86 @@ const ladeSkript = src => skripte[src] || (skripte[src] = new Promise((ok,fehler
   document.head.appendChild(el);
 }));
 
+// ── Sprache (v9.7) ────────────────────────────────────────────────────────────
+// Gespeicherte Daten bleiben sprachunabhängig (deutsche Werte). Übersetzt wird nur die Anzeige.
+const LANG = (()=>{
+  let l=null;
+  try { l=(JSON.parse(localStorage.getItem('settings')||'null')||{}).lang||null; } catch {}
+  if (l==='de'||l==='en') return l;
+  const nav=(typeof navigator!=='undefined' && (navigator.language||'')) || 'de';
+  return /^de/i.test(nav) ? 'de' : 'en';
+})();
+const LOC = LANG==='de' ? 'de-DE' : (/^en-(GB|AU|IE|NZ|ZA|IN)/i.test((typeof navigator!=='undefined' && navigator.language)||'') ? 'en-GB' : 'en-US');
+const IST_EN = LANG==='en';
+const FEHLT = new Set();
+const tr = (()=>{
+  if (!IST_EN) return s=>s;
+  const dict = new Map(), numDict = new Map(), pats = [];
+  const enSet = new Set(), enWords = new Set();
+  const alle = new Map();   // spätere Einträge überschreiben frühere
+  (window.EN_PAIRS||[]).forEach(([de0,en0])=>alle.set(de0.trim().replace(/\u00ad/g,''), en0.trim()));
+  alle.forEach((en,de)=>{
+    enSet.add(en); en.toLowerCase().split(/[^a-zäöüß]+/).forEach(w=>w&&enWords.add(w));
+    if (de.includes('{}')) {
+      numDict.set(de,en);
+      const teile = de.split('{}').map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+      pats.push({ re:new RegExp('^'+teile.join('([\\s\\S]+?)')+'$'), en, lit:de.replace(/\{\}/g,'').length });
+    } else dict.set(de,en);
+  });
+  pats.sort((x,y)=>y.lit-x.lit);
+  const cache = new Map();
+  const tr = s => {
+    if (typeof s!=='string' || s.length<2 || s.length>1200) return s;
+    if (cache.has(s)) return cache.get(s);
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
+    const core = m[2].replace(/\u00ad/g,'');
+    let out = null;
+    if (core) {
+      if (dict.has(core)) out = dict.get(core);
+      else {
+        const nums = core.match(/\d+(?:[.,]\d+)*/g);
+        if (nums) {
+          const k = core.replace(/\d+(?:[.,]\d+)*/g,'{}');
+          if (numDict.has(k)) { let i=0; out = numDict.get(k).replace(/\{\}/g,()=>nums[i++]??''); }
+        }
+        if (out===null) for (const p of pats) {
+          const r = p.re.exec(core);
+          if (r) { let i=0; out = p.en.replace(/\{(l?)\}/g,(_,l)=>{ const t=tr(r[++i]); return l ? t.charAt(0).toLowerCase()+t.slice(1) : t; }); break; }
+        }
+        if (out===null && /^Ø /.test(core)) out = 'Avg '+tr(core.slice(2));
+        if (out===null && /\s·\s/.test(core)) {
+          out = core.split(/(\s+·\s+)/).map(t=>/^\s+·\s+$/.test(t)?t:tr(t)).join('');
+        }
+      }
+    }
+    const res = out===null ? s : m[1]+out+m[3];
+    if (out!==null) enSet.add(res.trim());
+    else if (core && /[A-Za-zÄÖÜäöü]{3}/.test(core) && !enSet.has(core) && !(core.toLowerCase().match(/[a-zäöüß]+/g)||[]).every(w=>enWords.has(w)) && !/^[\d\s.,:;%/()+\-–·×Ø]*(kcal|bpm|min|mmHg|cm|kg|ml|g|h|Std|am|Uhr)?[\d\s.,:;%/()+\-–·×Ø]*$/.test(core)) FEHLT.add(core);
+    if (cache.size<4000) cache.set(s,res);
+    return res;
+  };
+  return tr;
+})();
+if (IST_EN) {
+  window.__fehlt = FEHLT;
+  document.documentElement.lang = 'en';
+  const PROPS_DOM = ['placeholder','title','aria-label','alt'];
+  const PROPS_COMP = ['label','title','text','hinweis','sub','placeholder','empty','stat','hint','desc','msg'];
+  const orig = React.createElement;
+  React.createElement = function(type, props, ...kids) {
+    if (props) {
+      const liste = typeof type==='string' ? PROPS_DOM : (typeof type==='function' ? PROPS_COMP : null);
+      if (liste) for (const k of liste) if (typeof props[k]==='string') { props = {...props, [k]:tr(props[k])}; }
+    }
+    if (typeof type==='string' && type!=='script' && type!=='style') {
+      kids = kids.map(k=>typeof k==='string' ? tr(k) : (Array.isArray(k) ? k.map(x=>typeof x==='string'?tr(x):x) : k));
+    }
+    return orig.call(React, type, props, ...kids);
+  };
+  const _c=window.confirm.bind(window), _a=window.alert.bind(window);
+  window.confirm = m=>_c(tr(m)); window.alert = m=>_a(tr(m));
+}
+
 const uid     = () => Math.random().toString(36).slice(2,9);
 // Datum in Ortszeit (toISOString wäre UTC und damit nachts noch „gestern“)
 const isoLocal = d => {
@@ -52,13 +132,13 @@ const isoLocal = d => {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 };
 const toDay   = () => isoLocal(new Date());
-const fmtD    = d => { const [y,m,dd]=d.split('-'); return `${dd}.${m}.${y.slice(2)}`; };
-const zahl    = v => typeof v==='number' ? v.toLocaleString('de-DE',{maximumFractionDigits:2}) : v;
+const fmtD    = d => { const [y,m,dd]=d.split('-'); return LANG==='de' ? `${dd}.${m}.${y.slice(2)}` : (LOC==='en-US' ? `${m}/${dd}/${y.slice(2)}` : `${dd}/${m}/${y.slice(2)}`); };
+const zahl    = v => typeof v==='number' ? v.toLocaleString(LOC,{maximumFractionDigits:2}) : v;
 const datumText = d => {
   if (d===toDay()) return 'Heute';
   const g=new Date(); g.setDate(g.getDate()-1);
   if (d===isoLocal(g)) return 'Gestern';
-  return new Date(d+'T12:00:00').toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit',...(d.slice(0,4)===toDay().slice(0,4)?{}:{year:'2-digit'})});
+  return new Date(d+'T12:00:00').toLocaleDateString(LOC,{weekday:'short',day:'2-digit',month:'2-digit',...(d.slice(0,4)===toDay().slice(0,4)?{}:{year:'2-digit'})});
 };
 const calcBMI = (w,h) => h&&w ? +(w/((h/100)**2)).toFixed(1) : null;
 const avg     = arr => arr.length ? +(arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1) : null;
@@ -412,7 +492,7 @@ const pn = v => +(parseFloat(v)||0);
 async function sucheProdukte(q, anzahl, signal) {
   await new Promise(ok => setTimeout(ok, 300)); // nicht bei jedem Tastendruck anfragen
   if (signal.aborted) return [];
-  const par = new URLSearchParams({ q: q.replace(/[^\p{L}\p{N} %.-]/gu,' ').trim(), langs:'de', page_size:String(anzahl),
+  const par = new URLSearchParams({ q: q.replace(/[^\p{L}\p{N} %.-]/gu,' ').trim(), langs:LANG, page_size:String(anzahl),
     sort_by:'-unique_scans_n', fields:'code,product_name,brands,nutriments,product_quantity_unit' });
   const r = await fetch('https://search.openfoodfacts.org/search?'+par, { signal });
   const json = await r.json();
@@ -675,7 +755,7 @@ function CJSChart({ type='line', labels, datasets, height=170, yMin, yMax, yTick
       data: {
         labels,
         datasets: datasets.map(ds=>({
-          label: ds.label,
+          label: tr(ds.label),
           data: ds.data,
           borderColor: ds.color,
           backgroundColor: chartType==='bar' ? ds.color+'85' : (isArea||ds.fill) ? ds.color+'28' : 'transparent',
@@ -1038,7 +1118,7 @@ const faktorWert = (matrix, d, factor) => {
 // ── Wochenbericht ────────────────────────────────────────────────────────────
 // Nur Zahlen aus den eigenen Einträgen, alles auf dem Gerät. Ein Schnitt braucht 3 Tage.
 const tageZurueck = (heute,n) => { const d=new Date(heute+'T12:00:00'); d.setDate(d.getDate()-n); return isoLocal(d); };
-const komma = (v,n=1) => v.toLocaleString('de-DE',{maximumFractionDigits:n});
+const komma = (v,n=1) => v.toLocaleString(LOC,{maximumFractionDigits:n});
 const WOCHEN_WERTE = [
   // feld, Name, Einheit, gut wenn (1 höher, -1 tiefer), ab wann eine Änderung erwähnenswert ist
   ['sleepHours','Schlaf','Std',1,0.5], ['sleepQuality','Schlafqualität','/5',1,0.5], ['energy','Energie','/10',1,0.7],
@@ -1103,7 +1183,7 @@ function Wochenbericht({ matrix, heute }) {
     {b.zeilen.map(z=>zeile(z.name, `${komma(z.wert)}${z.einheit[0]==='/'?'':' '}${z.einheit}`, z.diff, z.gut==null?C.hint:z.gut?C.success:C.danger))}
     {b.gewicht && zeile('Gewicht', `${komma(b.gewicht.wert)} kg`, b.gewicht.diff, C.hint)}
     {b.schlaf && <div style={{marginTop:10,padding:'10px 12px',borderRadius:8,background:C.cardAlt,fontSize:13,color:C.text,lineHeight:1.6}}>
-      Nach mindestens 7 Std Schlaf war dein Wert für {b.schlaf.name} im Schnitt {komma(Math.abs(b.schlaf.diff))} {komma(Math.abs(b.schlaf.diff))==='1'?'Punkt':'Punkte'} {b.schlaf.diff>0?'höher':'niedriger'} als nach kürzeren Nächten.
+      Nach mindestens 7 Std Schlaf war dein Wert für {LANG==='en'?tr(b.schlaf.name).toLowerCase():b.schlaf.name} im Schnitt {komma(Math.abs(b.schlaf.diff))} {komma(Math.abs(b.schlaf.diff))==='1'?'Punkt':'Punkte'} {b.schlaf.diff>0?'höher':'niedriger'} als nach kürzeren Nächten.
       <div style={{fontSize:11,color:C.hint,marginTop:4}}>{b.schlaf.lang} gegen {b.schlaf.kurz} Tage aus den letzten 4 Wochen. Eine Beobachtung, kein Beweis, sie kann auch Zufall sein.</div>
     </div>}
   </div>;
@@ -1202,7 +1282,7 @@ function computeAllCorrelations(matrix) {
 }
 
 // ── Insight-Text generieren ───────────────────────────────────────────────────
-const fmtDE = (v, d=1) => v.toLocaleString('de-DE', { maximumFractionDigits: d });
+const fmtDE = (v, d=1) => v.toLocaleString(LOC, { maximumFractionDigits: d });
 
 function generateInsightText(corr) {
   const { target, factor, r, pairs } = corr;
@@ -1285,7 +1365,7 @@ function ScatterChart({ pairs, targetLabel, factorLabel, factorUnit, r }) {
       data: {
         datasets: [
           {
-            label: `${factorLabel} vs ${targetLabel}`,
+            label: `${tr(factorLabel)} vs ${tr(targetLabel)}`,
             data: pairs.map(p=>({x:p.x, y:p.y})),
             backgroundColor: col+'99',
             borderColor: col,
@@ -1294,7 +1374,7 @@ function ScatterChart({ pairs, targetLabel, factorLabel, factorUnit, r }) {
             pointHoverRadius: 7,
           },
           {
-            label: 'Regressionsgerade',
+            label: tr('Regressionsgerade'),
             data: regLine,
             type: 'line',
             borderColor: col+'AA',
@@ -1894,6 +1974,7 @@ function RechtlichesPanel({ onClose }) {
       padding:'calc(16px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))'}}>
       <div style={{maxWidth:480,margin:'0 auto'}}>
         <button style={ST.outbtn(C.accent)} onClick={onClose}>Schließen</button>
+        {IST_EN&&<p style={{...t,color:C.muted}}>Convenience translation. The German version is the binding one.</p>}
         <h2 style={h}>Impressum</h2>
         <p style={t}>Vohla<br/>Luis Kunzfeld<br/>Anschrift und E-Mail-Adresse folgen.</p>
         <h2 style={h}>Datenschutz</h2>
@@ -1938,7 +2019,7 @@ const pruefe = felder => {
     if (v===''||v==null) continue;
     const n = +v;
     if (!Number.isFinite(n) || n<min || n>max)
-      return `${name}: bitte einen Wert zwischen ${min.toLocaleString('de-DE')} und ${max.toLocaleString('de-DE')} eingeben.`;
+      return `${name}: bitte einen Wert zwischen ${min.toLocaleString(LOC)} und ${max.toLocaleString(LOC)} eingeben.`;
   }
   return '';
 };
@@ -3874,7 +3955,7 @@ function preview(e) {
   if(e.type==='blutdruck')   return `${d.sys}/${d.dia} mmHg${d.pulse?' · '+d.pulse+' bpm':''}  ·  ${d.classification||''}`;
   if(e.type==='koerpermass') { const parts=[]; if(d.taille)parts.push('Taille '+d.taille+'cm'); if(d.hufte)parts.push('Hüfte '+d.hufte+'cm'); if(d.whr)parts.push('WHR '+d.whr); return parts.join('  ·  ')||'Maße eingetragen'; }
   if(e.type==='schlaf')     return `${zahl(d.hours)} Std${d.quality?`  ·  Qualität ${d.quality}/5`:''}`;
-  if(e.type==='schritte')   return `${d.steps.toLocaleString('de-DE')} Schritte`;
+  if(e.type==='schritte')   return `${d.steps.toLocaleString(LOC)} Schritte`;
   if(e.type==='zyklus') {
     const ph=ZYKLUS_PHASEN.find(p=>p.id===d.phase);
     const bl=d.blutung>0?`  ·  Blutung: ${ZYKLUS_BLUTUNG[d.blutung]}`:'';
@@ -4573,7 +4654,7 @@ function HealthImport({ onImport, settings }) {
 
       {state==='preview'&&parsed&&<>
         <div style={{fontSize:13,fontWeight:600,marginBottom:8,color:C.accent}}>
-          {parsed.stats?.source||'Import'} — {parsed.entries.length.toLocaleString('de-DE')} Einträge
+          {parsed.stats?.source||'Import'} — {parsed.entries.length.toLocaleString(LOC)} Einträge
         </div>
         <div style={{fontSize:12,color:C.muted,marginBottom:10}}>
           Zeitraum: {fmtD(parsed.from)} — {fmtD(parsed.to)}
@@ -4586,7 +4667,7 @@ function HealthImport({ onImport, settings }) {
           ].filter(([,v])=>v>0).map(([l,v,c])=>(
             <div key={l} style={{display:'flex',justifyContent:'space-between',padding:'5px 0',borderBottom:`1px solid ${C.border}44`,fontSize:12}}>
               <div style={{display:'flex',alignItems:'center',gap:8}}><div style={{width:3,height:10,background:c,borderRadius:1}}/><span style={{color:C.muted}}>{l}</span></div>
-              <span style={{color:c,fontWeight:600}}>{v?.toLocaleString('de-DE')}</span>
+              <span style={{color:c,fontWeight:600}}>{v?.toLocaleString(LOC)}</span>
             </div>
           ))}
         </div>
@@ -4883,7 +4964,7 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
                 Täglicher Kalorienbedarf
               </div>
               <div style={{fontSize:48,fontWeight:700,color:C.accent,lineHeight:1}}>
-                {result.toLocaleString('de-DE')}
+                {result.toLocaleString(LOC)}
               </div>
               <div style={{fontSize:13,color:C.muted,marginTop:3}}>kcal / Tag</div>
             </div>
@@ -5075,7 +5156,7 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
                 });
                 onSave(result);
               }}>
-              {result.toLocaleString('de-DE')} kcal + Makros als Ziele setzen
+              {result.toLocaleString(LOC)} kcal + Makros als Ziele setzen
             </button>
             <button style={{...ST.outbtn(C.muted)}}
               onClick={()=>{
@@ -5428,12 +5509,12 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
       summary: s => {
         const parts = [];
         if (s.sportZiel>0)    parts.push(`${s.sportZiel} min Sport`);
-        if (s.schritteZiel>0) parts.push(`${s.schritteZiel.toLocaleString('de-DE')} Schritte`);
+        if (s.schritteZiel>0) parts.push(`${s.schritteZiel.toLocaleString(LOC)} Schritte`);
         return parts.length ? parts.join(' · ') : 'Keine Ziele gesetzt';
       },
       viewRows: s => [
         { label:'Sport',    value: s.sportZiel>0    ? String(s.sportZiel)    : 'kein Ziel', unit: s.sportZiel>0?'min/Tag':'' },
-        { label:'Schritte', value: s.schritteZiel>0 ? s.schritteZiel.toLocaleString('de-DE') : 'kein Ziel', unit: s.schritteZiel>0?'Schr./Tag':'' },
+        { label:'Schritte', value: s.schritteZiel>0 ? s.schritteZiel.toLocaleString(LOC) : 'kein Ziel', unit: s.schritteZiel>0?'Schr./Tag':'' },
         { label:'Schlaf',   value: s.schlafZiel>0   ? String(s.schlafZiel)   : 'kein Ziel', unit: s.schlafZiel>0?'Std/Nacht':'' },
       ],
       editFields: [
@@ -5473,7 +5554,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.6' },
+        { label:'Version',          value: 'v9.7' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5892,6 +5973,22 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
           );
         })}
 
+        <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:'14px 16px',marginTop:10}}>
+          <div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:10}}>Sprache / Language</div>
+          <div style={{display:'flex',gap:8}}>
+            {[[null,'Auto'],['de','Deutsch'],['en','English']].map(([k,t])=>{
+              const aktiv=(settings.lang||null)===k;
+              return <button key={t} onClick={()=>{
+                if (aktiv) return;
+                const neu={...(store.get('settings')||{}),...settings};
+                if (k) neu.lang=k; else delete neu.lang;
+                store.set('settings',neu);
+                location.reload();
+              }} style={{flex:1,padding:'10px 0',borderRadius:10,border:`1px solid ${aktiv?C.accent:C.border}`,background:aktiv?C.accent+'22':'transparent',color:aktiv?C.accent:C.muted,fontSize:13,fontWeight:aktiv?700:500,cursor:'pointer',fontFamily:'inherit'}}>{t}</button>;
+            })}
+          </div>
+        </div>
+
       </div>
     </div>
   );
@@ -5958,10 +6055,10 @@ function CheckInForm({ entries, today, add, lastWeight, onSaved, onRuhetag, onQu
   };
 
   return <>
-    {offeneNacht&&<Wahl label="Wie gut geschlafen?" hinweis={`${offeneNacht.data.hours.toLocaleString('de-DE')} Std laut ${healthName()}`} farbe={C.sleep} value={quali} onChange={setQuali} werte={[1,2,3,4,5]}/>}
+    {offeneNacht&&<Wahl label="Wie gut geschlafen?" hinweis={`${offeneNacht.data.hours.toLocaleString(LOC)} Std laut ${healthName()}`} farbe={C.sleep} value={quali} onChange={setQuali} werte={[1,2,3,4,5]}/>}
     {!hatSchlaf&&<>
       <Wahl label="Wie lange geschlafen?" hinweis="Stunden" spalten={5} farbe={C.sleep} value={std} onChange={setStd}
-        werte={[4,5,6,[6.5,'6,5'],7,[7.5,'7,5'],8,[8.5,'8,5'],9,10]}/>
+        werte={[4,5,6,[6.5,LANG==='de'?'6,5':'6.5'],7,[7.5,LANG==='de'?'7,5':'7.5'],8,[8.5,LANG==='de'?'8,5':'8.5'],9,10]}/>
       <Wahl label="Wie gut geschlafen?" hinweis="1 schlecht · 5 sehr gut" farbe={C.sleep} value={quali} onChange={setQuali} werte={[1,2,3,4,5]}/>
     </>}
     {!hatStimmung&&<>
@@ -5986,7 +6083,7 @@ function Wochenblick({ entries, today }) {
   const m = buildDailyMatrix(entries);
   const tage = [...Array(7)].map((_,i)=>{ const d=new Date(today+'T12:00:00'); d.setDate(d.getDate()-(6-i)); return d; });
   const reihen = [
-    { name:'Schlaf', farbe:C.sleep, max:10, wert:r=>r?.sleepHours, text:v=>v.toLocaleString('de-DE') },
+    { name:'Schlaf', farbe:C.sleep, max:10, wert:r=>r?.sleepHours, text:v=>v.toLocaleString(LOC) },
     { name:'Energie', farbe:C.accent, max:10, wert:r=>r?.energy, text:v=>v },
   ];
   return <div style={{marginTop:12}}>
@@ -6002,7 +6099,7 @@ function Wochenblick({ entries, today }) {
       </div>
     </div>)}
     <div style={{display:'grid',gridTemplateColumns:'repeat(7,1fr)',gap:6}}>
-      {tage.map(d=><div key={d.getTime()} style={{textAlign:'center',fontSize:10,color:C.hint}}>{d.toLocaleDateString('de-DE',{weekday:'short'}).replace('.','')}</div>)}
+      {tage.map(d=><div key={d.getTime()} style={{textAlign:'center',fontSize:10,color:C.hint}}>{d.toLocaleDateString(LOC,{weekday:'short'}).replace('.','')}</div>)}
     </div>
   </div>;
 }
@@ -6205,7 +6302,7 @@ function App() {
       const { items, fehler } = await leseHealth(h, tage, settingsRef.current.height, gw);
       if (!settingsRef.current.healthAn && tage!==30) return;
       setEntries(prev=>mischeHealth(prev, items, settingsRef.current.healthWeg));
-      const zeit = new Date().toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
+      const zeit = new Date().toLocaleTimeString(LOC,{hour:'2-digit',minute:'2-digit'});
       setHealthStand(fehler ? `Teilweise gelesen (${zeit}). Bitte Freigaben in ${healthName()} prüfen.`
         : items.length ? `Zuletzt ${zeit} · ${items.length} Werte gelesen`
         : `Nichts gefunden. Prüfe in ${healthName()}, ob Vohla lesen darf.`);
@@ -6372,7 +6469,7 @@ function App() {
     const wb=XLSX.utils.book_new();
     Object.entries(METRICS).forEach(([key,m])=>{
       const rows=entries.filter(e=>e.type===key).map(e=>{ const o={Datum:e.date}; Object.entries(e.data||{}).forEach(([k,v])=>{ o[k]=Array.isArray(v)?v.join(', '):(v&&typeof v==='object'?JSON.stringify(v):v); }); return o; });
-      if(rows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),m.label);
+      if(rows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),tr(m.label));
     });
     const name=`Vohla_${toDay()}.xlsx`;
     if (nativ('Filesystem')) return teile(name, XLSX.write(wb,{type:'base64',bookType:'xlsx'}));
@@ -6386,7 +6483,7 @@ function App() {
     Object.assign(document.createElement('a'),{href:URL.createObjectURL(blob),download:`Vohla_${toDay()}.json`}).click();
   };
 
-  const dayStr = new Date().toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long'});
+  const dayStr = new Date().toLocaleDateString(LOC,{weekday:'long',day:'numeric',month:'long'});
 
   // ── Dashboard ──────────────────────────────────────────────────────────────
   function Dashboard() {
@@ -6406,7 +6503,7 @@ function App() {
       { label:'Wasser',       val:todayWtr,                goal:settings.wasserZiel||2000,     unit:'ml',   clr:C.water  },
       { label:'Sport',        val:todayS,                  goal:settings.sportZiel,            unit:'min',  clr:C.sport  },
       { label:'Schritte',     val:todaySteps,              goal:settings.schritteZiel,         unit:'Schr.',clr:C.steps,
-        fmt:v=>v>0?v.toLocaleString('de-DE'):null },
+        fmt:v=>v>0?v.toLocaleString(LOC):null },
       { label:'Schlaf',       val:todaySl||0,              goal:settings.schlafZiel,           unit:'Std',  clr:C.sleep,
         fmt:v=>v>0?v:null },
       { label:'Ballaststoffe',val:+todayFiber.toFixed(1),  goal:settings.ballaststoffeZiel,    unit:'g',    clr:C.success },
@@ -6537,12 +6634,12 @@ function App() {
                 <div style={{display:'flex',justifyContent:'space-between',marginBottom:8}}>
                   <div>
                     <div style={{fontSize:9,color:C.muted,letterSpacing:0.7,textTransform:'uppercase',marginBottom:1}}>Gegessen</div>
-                    <div style={{fontSize:18,fontWeight:700,color:C.accent,lineHeight:1}}>{todayKcal.toLocaleString('de-DE')}</div>
+                    <div style={{fontSize:18,fontWeight:700,color:C.accent,lineHeight:1}}>{todayKcal.toLocaleString(LOC)}</div>
                     <div style={{fontSize:9,color:C.muted}}>kcal</div>
                   </div>
                   <div style={{textAlign:'right'}}>
                     <div style={{fontSize:9,color:C.muted,letterSpacing:0.7,textTransform:'uppercase',marginBottom:1}}>Ziel heute</div>
-                    <div style={{fontSize:18,fontWeight:700,color:C.text,lineHeight:1}}>{kcalZielHeute.toLocaleString('de-DE')}</div>
+                    <div style={{fontSize:18,fontWeight:700,color:C.text,lineHeight:1}}>{kcalZielHeute.toLocaleString(LOC)}</div>
                     <div style={{fontSize:9,color:C.muted}}>kcal</div>
                   </div>
                 </div>
@@ -6550,7 +6647,7 @@ function App() {
                 {todaySportKcal>0&&(
                   <div style={{background:`${C.sport}12`,borderRadius:6,padding:'4px 8px',
                     fontSize:10,color:C.sport,border:`1px solid ${C.sport}25`}}>
-                    Sport +{todaySportKcal} kcal · Basis {kcalBasis.toLocaleString('de-DE')}
+                    Sport +{todaySportKcal} kcal · Basis {kcalBasis.toLocaleString(LOC)}
                   </div>
                 )}
               </div>
@@ -6587,7 +6684,7 @@ function App() {
             {/* 7-Tage-Schnitt */}
             {avg7kcal>0&&days7>=2&&(
               <div style={{fontSize:10,color:C.hint,textAlign:'right'}}>
-                Ø letzte 7 Tage: <span style={{color:C.muted,fontWeight:500}}>{avg7kcal.toLocaleString('de-DE')} kcal</span>
+                Ø letzte 7 Tage: <span style={{color:C.muted,fontWeight:500}}>{avg7kcal.toLocaleString(LOC)} kcal</span>
               </div>
             )}
           </div>
@@ -6662,7 +6759,7 @@ function App() {
               {label:'Wasser',       val:todayWtr,               goal:settings.wasserZiel||2000, unit:'ml',   clr:C.water},
               {label:'Sport',        val:todayS,                 goal:settings.sportZiel,        unit:'min',  clr:C.sport},
               {label:'Schritte',     val:todaySteps,             goal:settings.schritteZiel,     unit:'Schr.',clr:C.steps,
-                fmt:v=>v>0?v.toLocaleString('de-DE'):null},
+                fmt:v=>v>0?v.toLocaleString(LOC):null},
               {label:'Schlaf',       val:todaySl||0,             goal:settings.schlafZiel,       unit:'Std',  clr:C.sleep,
                 fmt:v=>v>0?v:null},
               {label:'Ballaststoffe',val:+todayFiber.toFixed(1), goal:settings.ballaststoffeZiel,unit:'g',    clr:C.success},
@@ -6674,13 +6771,13 @@ function App() {
                 <div style={{fontSize:10,color:C.muted,letterSpacing:0.8,textTransform:'uppercase',marginBottom:10}}>Weitere Ziele</div>
                 {weitereZiele.map(g=>{
                   const p=pct(g.val,g.goal);
-                  const dv=g.fmt?g.fmt(g.val):(g.val>0?g.val.toLocaleString('de-DE'):null);
+                  const dv=g.fmt?g.fmt(g.val):(g.val>0?g.val.toLocaleString(LOC):null);
                   return (
                     <div key={g.label} style={{marginBottom:9}}>
                       <div style={{display:'flex',justifyContent:'space-between',alignItems:'baseline',marginBottom:3}}>
                         <span style={{fontSize:11,color:C.muted}}>{g.label}</span>
                         <span style={{fontSize:11,fontWeight:500,color:p>=100?C.success:dv?g.clr:C.hint}}>
-                          {dv??'—'}{' '}<span style={{color:C.hint,fontWeight:400}}>/ {g.goal.toLocaleString('de-DE')} {g.unit}</span>
+                          {dv??'—'}{' '}<span style={{color:C.hint,fontWeight:400}}>/ {g.goal.toLocaleString(LOC)} {g.unit}</span>
                         </span>
                       </div>
                       <div style={{height:3,background:C.border,borderRadius:2}}>
@@ -6961,7 +7058,7 @@ function App() {
         case 'schritte': {
           const avV = scAvg;
           const ds = withAvg([{label:'Schritte',data:scE.map(e=>e.steps),color:col}], opts.showAvg?avV:null, col);
-          return <ChartCard {...cc} key="schritte" title="Schritte pro Tag" color={col} empty={!scE.length} stat={scAvg?`Ø ${scAvg.toLocaleString('de-DE')}`:null} avgVal={avV}>
+          return <ChartCard {...cc} key="schritte" title="Schritte pro Tag" color={col} empty={!scE.length} stat={scAvg?`Ø ${scAvg.toLocaleString(LOC)}`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={scE.map(e=>fmtD(e.date))} datasets={ds}/>
             <div style={{marginTop:8,fontSize:11,color:C.muted}}>Empfehlung: 8.000–10.000 Schritte / Tag</div>
           </ChartCard>;
@@ -7129,7 +7226,7 @@ function App() {
     [selDate, entries]);
 
     const fmtLong = d => {
-      try { return new Date(d+'T12:00:00').toLocaleDateString('de-DE',{weekday:'long',day:'numeric',month:'long',year:'numeric'}); }
+      try { return new Date(d+'T12:00:00').toLocaleDateString(LOC,{weekday:'long',day:'numeric',month:'long',year:'numeric'}); }
       catch { return d; }
     };
 
@@ -7140,7 +7237,7 @@ function App() {
       sport:      d=>[`${d.sportType||'Sport'} · ${d.duration} min`,`Intensität ${d.intensity}/5`,d.calories?`${d.calories} kcal verbrannt`:null],
       stimmung:   d=>[`😊 Stimmung ${d.mood}/10`,`⚡ Energie ${d.energy}/10`,`😤 Stress ${d.stress}/10`],
       schlaf:     d=>{ const q=['','Sehr schlecht','Schlecht','Ok','Gut','Sehr gut']; return [`${zahl(d.hours)} Std Schlaf`, d.quality?`Qualität: ${q[d.quality]||d.quality}`:d.note]; },
-      schritte:   d=>[`${(d.steps||0).toLocaleString('de-DE')} Schritte`],
+      schritte:   d=>[`${(d.steps||0).toLocaleString(LOC)} Schritte`],
       herz:       d=>[`${d.bpm} bpm`,d.context||null,d.category||null],
       blutdruck:  d=>[`${d.sys}/${d.dia} mmHg`,d.pulse?`Puls: ${d.pulse} bpm`:null,d.classification||null],
       koerpermass:d=>[d.taille?`Taille: ${d.taille} cm`:null,d.hufte?`Hüfte: ${d.hufte} cm`:null,d.brust?`Brust: ${d.brust} cm`:null,d.arm?`Arm: ${d.arm} cm`:null].filter(Boolean),
@@ -7148,9 +7245,9 @@ function App() {
     const METRIC_SUMMARY = {
       gewicht:    es=>es.map(e=>`${zahl(e.data.weight)} kg`).join(' · '),
       sport:      es=>`${es.reduce((s,e)=>s+(e.data.duration||0),0)} min · ${[...new Set(es.map(e=>e.data.sportType))].filter(Boolean).join(', ')}`,
-      stimmung:   es=>`Stimmung Ø ${(es.reduce((s,e)=>s+(e.data.mood||0),0)/es.length).toLocaleString('de-DE',{maximumFractionDigits:1})}/10`,
+      stimmung:   es=>`Stimmung Ø ${(es.reduce((s,e)=>s+(e.data.mood||0),0)/es.length).toLocaleString(LOC,{maximumFractionDigits:1})}/10`,
       schlaf:     es=>`${zahl(es[0]?.data.hours)} Std Schlaf`,
-      schritte:   es=>`${es.reduce((s,e)=>s+(e.data.steps||0),0).toLocaleString('de-DE')} Schritte`,
+      schritte:   es=>`${es.reduce((s,e)=>s+(e.data.steps||0),0).toLocaleString(LOC)} Schritte`,
       herz:       es=>`${es.map(e=>e.data.bpm).join(', ')} bpm`,
       blutdruck:  es=>`${es[0]?.data.sys}/${es[0]?.data.dia} mmHg`,
       koerpermass:es=>{ const d=es[0]?.data; return [d?.taille?`Taille ${d.taille}cm`:null,d?.hufte?`Hüfte ${d.hufte}cm`:null,d?.whr?`WHR ${d.whr}`:null].filter(Boolean).join(' · ')||'Maße eingetragen'; },
@@ -7670,7 +7767,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.6</span>
+          <span>v9.7</span>
         </div>
       </header>
 
