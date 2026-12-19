@@ -1165,8 +1165,126 @@ function wochenbericht(matrix, heute) {
   return { eingetragen, zeilen, groesste, gewicht, schlaf };
 }
 
-function Wochenbericht({ matrix, heute }) {
+// ── Wochenbild zum Teilen ────────────────────────────────────────────────────
+// Erzeugt ein PNG nur aus den gewählten Werten. Name, Datum der Einträge und Rohdaten kommen nicht darauf.
+const TEILEN_GRUPPEN = [
+  { id:'streak',   label:'Streak',                    an:true },
+  { id:'schlaf',   label:'Schlaf',                    felder:['sleepHours','sleepQuality'], an:true },
+  { id:'stimmung', label:'Stimmung, Energie, Stress', felder:['mood','energy','stress'],   an:true },
+  { id:'sport',    label:'Sport',                     felder:['sportMinutes'],             an:true },
+  { id:'schritte', label:'Schritte',                  felder:['steps'],                    an:true },
+  { id:'gewicht',  label:'Gewicht',                   an:false },
+];
+const teilenVerfuegbar = (g,b,streak) => g.id==='streak' ? streak>0 : g.id==='gewicht' ? !!b.gewicht : b.zeilen.some(z=>g.felder.includes(z.feld));
+
+async function zeichneKarte(b, streak, wahl, heute) {
+  try { await Promise.all([document.fonts.load("48px 'DM Serif Display'"), document.fonts.load("32px 'DM Sans'")]); } catch {}
+  const zeichen = d => d>0 ? '+'+komma(d) : d<0 ? '−'+komma(-d) : '±0';
+  const wert = z => tr(`${komma(z.wert)}${z.einheit[0]==='/'?'':' '}${z.einheit}`);
+  const zeilen = [];
+  TEILEN_GRUPPEN.forEach(g=>{
+    if (!wahl[g.id] || !g.felder) return;
+    b.zeilen.filter(z=>g.felder.includes(z.feld)).forEach(z=>zeilen.push({ name:tr(z.name), text:wert(z), diff:z.diff, farbe:z.gut==null?C.hint:z.gut?C.success:C.danger }));
+  });
+  if (wahl.gewicht && b.gewicht) zeilen.push({ name:tr('Gewicht'), text:`${komma(b.gewicht.wert)} kg`, diff:b.gewicht.diff, farbe:C.hint });
+  const mitStreak = !!wahl.streak && streak>0;
+  const W=1080, zeileH=104, kopf=340, streakH=mitStreak?210:0, fuss=170;
+  const H = kopf + streakH + Math.max(zeilen.length,1)*zeileH + fuss;
+  const cv = document.createElement('canvas'); cv.width=W; cv.height=H;
+  const x = cv.getContext('2d');
+  if (!x.roundRect) x.roundRect = function(px,py,w,h){ this.rect(px,py,w,h); };
+  const serif = "'DM Serif Display',Georgia,serif", sans = "'DM Sans',Helvetica,Arial,sans-serif";
+  x.fillStyle=C.bg; x.fillRect(0,0,W,H);
+  x.fillStyle=C.card; x.beginPath(); x.roundRect(36,36,W-72,H-72,36); x.fill();
+  x.strokeStyle=C.border; x.lineWidth=2; x.stroke();
+  x.textBaseline='alphabetic';
+  x.fillStyle=C.accent; x.font=`600 38px ${sans}`; x.textAlign='left'; x.fillText('Vohla',84,128);
+  x.fillStyle=C.text; x.font=`84px ${serif}`; x.fillText(tr('Meine Woche'),84,236);
+  const von = new Date(heute+'T12:00:00'); von.setDate(von.getDate()-6);
+  x.fillStyle=C.muted; x.font=`32px ${sans}`; x.fillText(`${fmtD(isoLocal(von))} – ${fmtD(heute)}`,84,292);
+  let y = kopf;
+  if (mitStreak) {
+    x.fillStyle=C.cardAlt; x.beginPath(); x.roundRect(84,y,W-168,160,28); x.fill();
+    x.fillStyle=C.accent; x.font=`96px ${serif}`; x.fillText(String(streak),124,y+112);
+    const w = x.measureText(String(streak)).width;
+    x.fillStyle=C.text; x.font=`600 38px ${sans}`; x.fillText(tr(streak===1?'Tag Streak':'Tage Streak'),124+w+24,y+104);
+    y += streakH;
+  }
+  if (!zeilen.length && !mitStreak) { x.fillStyle=C.muted; x.font=`34px ${sans}`; x.fillText(tr('Nichts ausgewählt'),84,y+70); }
+  zeilen.forEach((z,i)=>{
+    const t = y + i*zeileH;
+    x.strokeStyle=C.border; x.lineWidth=2; x.beginPath(); x.moveTo(84,t); x.lineTo(W-84,t); x.stroke();
+    x.textAlign='left'; x.fillStyle=C.muted; x.font=`36px ${sans}`; x.fillText(z.name,84,t+66);
+    x.textAlign='right'; x.fillStyle=C.text; x.font=`600 42px ${sans}`; x.fillText(z.text,W-84-190,t+68);
+    if (z.diff!=null) { x.fillStyle=z.farbe; x.font=`34px ${sans}`; x.fillText(zeichen(z.diff),W-84,t+66); }
+  });
+  x.textAlign='left'; x.fillStyle=C.hint; x.font=`28px ${sans}`;
+  x.fillText(tr('Mein Verlauf bleibt auf meinem Gerät.'),84,H-96);
+  return cv;
+}
+
+async function bildTeilen(blob, name) {
+  const fs = nativ('Filesystem'), sh = nativ('Share');
+  if (fs && sh) {
+    const data = await new Promise((ok,fehler)=>{ const r=new FileReader(); r.onload=()=>ok(String(r.result).split(',')[1]); r.onerror=fehler; r.readAsDataURL(blob); });
+    const { uri } = await fs.writeFile({ path:name, data, directory:'CACHE' });
+    await sh.share({ files:[uri] });
+    return 'geteilt';
+  }
+  const datei = new File([blob], name, { type:'image/png' });
+  if (navigator.canShare?.({ files:[datei] })) {
+    try { await navigator.share({ files:[datei] }); return 'geteilt'; }
+    catch (e) { if (e?.name==='AbortError') return 'abgebrochen'; }
+  }
+  const a = document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+  return 'geladen';
+}
+
+function TeilenBild({ b, streak, heute, onClose }) {
+  const [wahl,setWahl] = useState(()=>Object.fromEntries(TEILEN_GRUPPEN.map(g=>[g.id,g.an])));
+  const [vorschau,setVorschau] = useState(null);
+  const [meldung,setMeldung] = useState('');
+  useEffect(()=>{
+    let weg=false;
+    zeichneKarte(b,streak,wahl,heute).then(cv=>{ if(!weg) setVorschau(cv.toDataURL('image/png')); }).catch(()=>{});
+    return ()=>{ weg=true; };
+  },[wahl]);
+  const teilen = async () => {
+    setMeldung('');
+    try {
+      const cv = await zeichneKarte(b,streak,wahl,heute);
+      const blob = await new Promise(ok=>cv.toBlob(ok,'image/png'));
+      const r = await bildTeilen(blob, `Vohla-Woche-${heute}.png`);
+      if (r==='geladen') setMeldung('Bild wurde gespeichert.');
+    } catch (e) { if (!/cancel|abort/i.test(e?.message||e?.name||'')) setMeldung('Teilen hat nicht geklappt.'); }
+  };
+  return (
+    <div role="dialog" aria-label="Als Bild teilen" style={{position:'fixed',inset:0,zIndex:1000,background:C.bg,overflowY:'auto',
+      padding:'calc(16px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))'}}>
+      <div style={{maxWidth:480,margin:'0 auto'}}>
+        <button style={ST.outbtn(C.accent)} onClick={onClose}>Schließen</button>
+        <div style={{fontFamily:"'DM Serif Display',Georgia,serif",fontSize:22,color:C.text,margin:'18px 0 4px'}}>Als Bild teilen</div>
+        <div style={{fontSize:13,color:C.muted,lineHeight:1.6,marginBottom:12}}>Wähle, was auf dem Bild stehen soll. Dein Name und deine Einträge stehen nicht darauf.</div>
+        <div style={{display:'flex',flexWrap:'wrap',gap:8,marginBottom:14}}>
+          {TEILEN_GRUPPEN.filter(g=>teilenVerfuegbar(g,b,streak)).map(g=>{
+            const an = !!wahl[g.id];
+            return <button key={g.id} aria-pressed={an} onClick={()=>setWahl(w=>({...w,[g.id]:!w[g.id]}))}
+              style={{padding:'8px 14px',borderRadius:20,border:`1px solid ${an?C.accent:C.border}`,background:an?C.accent+'22':'transparent',color:an?C.accent:C.muted,fontSize:13,fontWeight:an?700:500,cursor:'pointer',fontFamily:'inherit'}}>{an?'✓ ':''}{g.label}</button>;
+          })}
+        </div>
+        {vorschau && <img src={vorschau} alt="Vorschau" style={{width:'100%',borderRadius:12,border:`1px solid ${C.border}`,display:'block',marginBottom:14}}/>}
+        <button style={{...ST.btn(C.accent),width:'100%'}} onClick={teilen}>Teilen</button>
+        {meldung && <div role="status" style={{fontSize:13,color:C.muted,marginTop:10}}>{meldung}</div>}
+      </div>
+    </div>
+  );
+}
+
+function Wochenbericht({ matrix, heute, streak=0 }) {
   const b = wochenbericht(matrix, heute);
+  const [teilenOffen,setTeilenOffen] = useState(false);
   const zeichen = d => d>0 ? '+'+komma(d) : d<0 ? '−'+komma(-d) : '±0';
   const zeile = (name, text, diff, farbe) => <div key={name} style={{display:'flex',alignItems:'baseline',gap:8,padding:'7px 0',borderTop:`1px solid ${C.border}`}}>
     <span style={{flex:1,fontSize:13,color:C.muted}}>{name}</span>
@@ -1186,6 +1304,8 @@ function Wochenbericht({ matrix, heute }) {
       Nach mindestens 7 Std Schlaf war dein Wert für {LANG==='en'?tr(b.schlaf.name).toLowerCase():b.schlaf.name} im Schnitt {komma(Math.abs(b.schlaf.diff))} {komma(Math.abs(b.schlaf.diff))==='1'?'Punkt':'Punkte'} {b.schlaf.diff>0?'höher':'niedriger'} als nach kürzeren Nächten.
       <div style={{fontSize:11,color:C.hint,marginTop:4}}>{b.schlaf.lang} gegen {b.schlaf.kurz} Tage aus den letzten 4 Wochen. Eine Beobachtung, kein Beweis, sie kann auch Zufall sein.</div>
     </div>}
+    {(b.zeilen.length>0 || streak>0) && <button style={{...ST.outbtn(C.accent),marginTop:12}} onClick={()=>setTeilenOffen(true)}>Als Bild teilen</button>}
+    {teilenOffen && <TeilenBild b={b} streak={streak} heute={heute} onClose={()=>setTeilenOffen(false)}/>}
   </div>;
 }
 
@@ -5554,7 +5674,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.7' },
+        { label:'Version',          value: 'v9.8' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -7543,7 +7663,7 @@ function App() {
     // ── Minimum-Daten-Prüfung ───────────────────────────────────────────────
     if (moodCount < CORR_MIN_DAYS) {
       return (<>
-        <Wochenbericht matrix={matrix} heute={today}/>
+        <Wochenbericht matrix={matrix} heute={today} streak={streakData.count}/>
         <div style={{...ST.card,textAlign:'center',padding:'32px 20px'}}>
           <div style={{fontSize:32,marginBottom:12}}>📊</div>
           <div style={{fontFamily:"'DM Serif Display',Georgia,serif",fontSize:17,marginBottom:8,color:C.text}}>
@@ -7565,7 +7685,7 @@ function App() {
     const hasStrong = topInsights.some(c=>Math.abs(c.r)>=0.4);
 
     return <>
-      <Wochenbericht matrix={matrix} heute={today}/>
+      <Wochenbericht matrix={matrix} heute={today} streak={streakData.count}/>
       {/* ── Header ── */}
       <div style={{marginBottom:16}}>
         <div style={{fontFamily:"'DM Serif Display',Georgia,serif",fontSize:18,fontWeight:400,marginBottom:4}}>
@@ -7767,7 +7887,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{entries.length} Einträge · lokal</span>
-          <span>v9.7</span>
+          <span>v9.8</span>
         </div>
       </header>
 

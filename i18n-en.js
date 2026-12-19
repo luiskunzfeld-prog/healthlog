@@ -186,3 +186,9 @@ window.EN_PAIRS.push(
 );
 window.EN_PAIRS.push(['Allgemein','General'],['{} J.','{} y'],['J.','y'],['noch offen','not set yet'],['Hüfte','Hips']);
 window.EN_PAIRS.push(['Tage getrackt','Days tracked']);
+window.EN_PAIRS.push(
+['Als Bild teilen','Share as image'],['Teilen','Share'],['Meine Woche','My week'],['Tag Streak','day streak'],['Tage Streak','day streak'],['Nichts ausgewählt','Nothing selected'],['Mein Verlauf bleibt auf meinem Gerät.','My data stays on my device.'],
+['Wähle, was auf dem Bild stehen soll. Dein Name und deine Einträge stehen nicht darauf.','Choose what should be on the image. Your name and your entries are not on it.'],
+['Bild wurde gespeichert.','Image saved.'],['Teilen hat nicht geklappt.','Sharing did not work.'],['Streak','Streak'],['Stimmung, Energie, Stress','Mood, energy, stress'],['Vorschau','Preview'],
+['Schlafqualität','Sleep quality']
+);
