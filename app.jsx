@@ -231,6 +231,42 @@ function healthNaechte(samples) {
 // Apple-Export (export.xml): "2026-12-01 23:10:00 +0100" als ISO lesen, damit jeder Browser es versteht
 const appleZeit = s => (s||'').replace(/^(\S+) (\S+) ([+-]\d\d)(\d\d)$/,'$1T$2$3:$4');
 
+// Große Apple-Exporte (200 MB und mehr) nie ganz in den Speicher laden: stückweise lesen und
+// nur die Zeilen behalten, die parseApple auswertet. Ergebnis ist ein kleines XML.
+const APPLE_TYPEN = /\stype="HK(?:QuantityTypeIdentifier(?:BodyMass|BodyFatPercentage|StepCount|BasalBodyTemperature)|CategoryTypeIdentifier(?:SleepAnalysis|MenstrualFlow|OvulationTestResult|CervicalMucusQuality|IntermenstrualBleeding))"/;
+const APPLE_FELDER = /\s(?:type|sourceName|unit|value|startDate|endDate|workoutActivityType|duration|totalEnergyBurned)="[^"]*"/g;
+function appleSammler() {
+  const dec = new TextDecoder(), teile = [];
+  let rest = '', kopf = false;
+  const lies = s => {
+    kopf = kopf || s.includes('<HealthData');
+    for (const [,name,attr] of s.matchAll(/<(Record|Workout)(\s[^>"]*(?:"[^"]*"[^>"]*)*)>/g))
+      if (name==='Workout' || APPLE_TYPEN.test(attr)) teile.push(`<${name}${(attr.match(APPLE_FELDER)||[]).join('')}/>`);
+  };
+  return {
+    stueck(bytes) {
+      const s = rest + dec.decode(bytes,{stream:true});
+      const schnitt = Math.max(0, s.lastIndexOf('<')); // ab hier evtl. noch unvollständig
+      lies(s.slice(0,schnitt)); rest = s.slice(schnitt);
+    },
+    xml() {
+      rest += dec.decode();
+      if (!kopf || !/<\/HealthData>\s*$/.test(rest)) throw new Error('XML konnte nicht gelesen werden');
+      return '<HealthData>'+teile.join('')+'</HealthData>';
+    },
+  };
+}
+async function appleAusDatei(datei) {
+  const sammler = appleSammler(), schritt = 4<<20;
+  for (let i=0; i<datei.size; i+=schritt) sammler.stueck(new Uint8Array(await datei.slice(i,i+schritt).arrayBuffer()));
+  return sammler.xml();
+}
+const appleAusZip = eintrag => new Promise((ok,fehler)=>{
+  const sammler = appleSammler();
+  eintrag.internalStream('uint8array').on('data',b=>sammler.stueck(b)).on('error',fehler)
+    .on('end',()=>{ try { ok(sammler.xml()); } catch(e) { fehler(e); } }).resume();
+});
+
 // Uhr und Handy zählen dieselben Schritte. Pro Tag zählt die Quelle mit den meisten Schritten ganz,
 // jede weitere nur anteilig für die Zeit, die noch nicht abgedeckt ist.
 function exportSchritte(samples) {
@@ -4675,9 +4711,19 @@ function HealthImport({ onImport, settings }) {
     const entries=[]; const errors=[];
     try {
       let format='unknown', stats={}, zipFiles=null, rawText=null;
-      if(file.name.toLowerCase().endsWith('.zip')){
+      const apple = appTab==='auto' || appTab==='apple';
+      const endung = file.name.toLowerCase().split('.').pop();
+      let zip=null, appleEintrag=null;
+      if(endung==='zip'){
         await ladeSkript('jszip-3.10.1.js');
-        const zip = await JSZip.loadAsync(file);
+        zip = await JSZip.loadAsync(file);
+        if(apple) appleEintrag = Object.values(zip.files).find(f=>!f.dir && f.name.toLowerCase().includes('export.xml') && !f.name.includes('cda'));
+      }
+      if(appleEintrag){
+        format='apple'; rawText = await appleAusZip(appleEintrag);
+      } else if(apple && endung==='xml' && /<HealthData|HKQuantityTypeIdentifier/.test(await file.slice(0,1<<20).text())){
+        format='apple'; rawText = await appleAusDatei(file);
+      } else if(zip){
         zipFiles={};
         for(const [name,entry] of Object.entries(zip.files)){
           if(!entry.dir) {
@@ -5723,7 +5769,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.15' },
+        { label:'Version',          value: 'v9.16' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -8021,7 +8067,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.15</span>
+          <span>v9.16</span>
         </div>
       </header>
 
