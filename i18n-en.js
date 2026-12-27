@@ -453,3 +453,16 @@ window.EN_FOOD_SYN={"Haferflocken": "oatmeal oats porridge", "Müsli (klassisch)
 window.EN_PAIRS.push(['Einheiten / Units','Units'],['Metrisch (kg, cm)','Metric (kg, cm)'],['Imperial (lb, in)','Imperial (lb, in)'],
 ['Gespeichert wird immer in kg und cm. Nur Anzeige und Eingabe ändern sich.','Always stored in kg and cm. Only display and input change.']);
 window.EN_PAIRS.push(['Untergewicht','Underweight'],['Normalgewicht','Normal weight'],['Übergewicht','Overweight'],['Adipositas','Obesity']);
+// Excel-Export (v9.12): Spaltenüberschriften
+window.EN_PAIRS.push(['Intensität','Intensity'],['Kalorien automatisch','Calories automatic'],['Gerechnet mit Gewicht (kg)','Calculated with weight (kg)'],
+['Zucker (g)','Sugar (g)'],['Gesättigte Fettsäuren (g)','Saturated fat (g)'],['Mahlzeit-Bewertung','Meal rating'],['Produkt','Product'],['Marke','Brand'],['Einheit','Unit'],
+['Barcode','Barcode'],['Portion','Portion'],['Portion (g)','Portion (g)'],['Qualität','Quality'],['Puls (bpm)','Pulse (bpm)'],['Einordnung','Category'],['Puls','Pulse'],
+['Taille-Hüft-Verhältnis','Waist-to-hip ratio'],['Blutung','Bleeding'],['Basaltemperatur','Basal temperature'],['LH-Test','LH test'],['Zervixschleim','Cervical mucus'],['Zyklustag','Cycle day']);
+// Druckansicht (v9.13)
+window.EN_PAIRS.push(['Vohla – Tagebuch','Vohla – Journal'],['Stress {}/{}','Stress {}/{}'],['Körperfett {} %','Body fat {} %']);
+// Einzahl und Zoll (v9.14)
+window.EN_PAIRS.push(['1 Eintrag','1 entry'],['1 Tag','1 day'],['1 Tag getrackt','1 day tracked'],['{} Tage getrackt','{} days tracked'],['1 Eintrag gesamt','1 entry in total'],
+['1 Eintrag, je Metrik ein Sheet','1 entry, one sheet per metric'],['1 Eintrag importiert, {} schon vorhanden übersprungen.','1 entry imported, {} already present skipped.'],
+['Umfang in Zoll','Circumference in inches']);
+// Export ohne Einträge (v9.15)
+window.EN_PAIRS.push(['Noch keine Einträge zum Exportieren.','No entries to export yet.']);

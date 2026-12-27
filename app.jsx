@@ -141,7 +141,12 @@ if (IST_EN) {
   window.confirm = m=>_c(tr(m)); window.alert = m=>_a(tr(m));
 }
 
+// Diagrammzahlen in der App-Sprache, nicht in der Gerätesprache (v9.14)
+if (window.Chart) window.Chart.defaults.locale = LOC;
+
 const uid     = () => Math.random().toString(36).slice(2,9);
+const anzEintraege = n => n===1 ? '1 Eintrag' : `${n.toLocaleString(LOC)} Einträge`;
+const anzTage      = n => n===1 ? '1 Tag' : `${n} Tage`;
 // Datum in Ortszeit (toISOString wäre UTC und damit nachts noch „gestern“)
 const isoLocal = d => {
   if (isNaN(d)) throw new RangeError('Ungültiges Datum');
@@ -192,7 +197,7 @@ const stableJSON = v => Array.isArray(v) ? '['+v.map(stableJSON).join(',')+']'
   : v && typeof v==='object' ? '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stableJSON(v[k])).join(',')+'}'
   : JSON.stringify(v) ?? 'null';
 const entryKey = e => `${e.type}|${e.date}|${stableJSON(e.data)}`;
-const KURZ = {gewicht:'in '+wU, sport:'Art und Dauer', stimmung:'mit Energie und Stress', ernaehrung:'Essen und Wasser', schlaf:'Dauer und Qualität', schritte:'Anzahl am Tag', herz:'Puls in bpm', blutdruck:'in mmHg', koerpermass:'Umfang in cm', zyklus:'Phase und Symptome'};
+const KURZ = {gewicht:'in '+wU, sport:'Art und Dauer', stimmung:'mit Energie und Stress', ernaehrung:'Essen und Wasser', schlaf:'Dauer und Qualität', schritte:'Anzahl am Tag', herz:'Puls in bpm', blutdruck:'in mmHg', koerpermass: lU==='in' ? 'Umfang in Zoll' : 'Umfang in cm', zyklus:'Phase und Symptome'};
 // Weitere Bereiche (standardmäßig aus, damit es übersichtlich bleibt): Ernährung, Blutdruck, Zyklus.
 // Sichtbar, wenn der Nutzer sie eingeschaltet hat (settings.bereiche) oder schon Einträge dazu existieren.
 const WEITERE_BEREICHE = ['ernaehrung','blutdruck','zyklus'];
@@ -221,6 +226,33 @@ function healthNaechte(samples) {
   const tage = {};
   zus.forEach(([a,b])=>{ const d=isoLocal(new Date(b+6*36e5)); tage[d]=(tage[d]||0)+(b-a); });
   return Object.entries(tage).map(([date,ms])=>({date,hours:+(ms/36e5).toFixed(1)})).filter(x=>x.hours>=1&&x.hours<=20);
+}
+
+// Apple-Export (export.xml): "2026-12-01 23:10:00 +0100" als ISO lesen, damit jeder Browser es versteht
+const appleZeit = s => (s||'').replace(/^(\S+) (\S+) ([+-]\d\d)(\d\d)$/,'$1T$2$3:$4');
+
+// Uhr und Handy zählen dieselben Schritte. Pro Tag zählt die Quelle mit den meisten Schritten ganz,
+// jede weitere nur anteilig für die Zeit, die noch nicht abgedeckt ist.
+function exportSchritte(samples) {
+  const tage = {};
+  samples.forEach(x=>((tage[x.date]||={})[x.quelle]||=[]).push(x));
+  const summe = liste=>liste.reduce((n,x)=>n+x.steps,0);
+  return Object.entries(tage).map(([date,quellen])=>{
+    let belegt = [], steps = 0;
+    Object.values(quellen).sort((a,b)=>summe(b)-summe(a)).forEach(liste=>{
+      liste.forEach(x=>{
+        const doppelt = x.bis>x.von
+          ? belegt.reduce((ms,[a,b])=>ms+Math.max(0,Math.min(x.bis,b)-Math.max(x.von,a)),0)/(x.bis-x.von)
+          : belegt.some(([a,b])=>x.von>=a&&x.von<=b) ? 1 : 0;
+        steps += x.steps*(1-doppelt);
+      });
+      const zus = [];
+      [...belegt,...liste.filter(x=>x.bis>x.von).map(x=>[x.von,x.bis])].sort((a,b)=>a[0]-b[0])
+        .forEach(([a,b])=>{ const l=zus.at(-1); if(l&&a<=l[1]) l[1]=Math.max(l[1],b); else zus.push([a,b]); });
+      belegt = zus;
+    });
+    return {date, steps:Math.round(steps)};
+  });
 }
 
 async function leseHealth(h, tage, height, kg) {
@@ -4176,28 +4208,27 @@ function HealthImport({ onImport, settings }) {
         sp++;
       } catch(e){ errors.push('Sport-Eintrag: '+e.message); }
     });
-    // Schlaf
-    const sleepMap={};
+    // Schlaf: wie bei der direkten Anbindung (Überlappungen einmal, Nacht zählt zum Aufwachtag)
+    const schlafRoh=[];
     doc.querySelectorAll('Record[type="HKCategoryTypeIdentifierSleepAnalysis"]').forEach(r=>{
-      const val=r.getAttribute('value')||'';
-      if(!val.includes('Asleep')&&val!=='HKCategoryValueSleepAnalysisAsleep') return;
-      const date=r.getAttribute('startDate')?.slice(0,10);
-      const mins=(new Date(r.getAttribute('endDate'))-new Date(r.getAttribute('startDate')))/60000;
-      if(date&&mins>0) sleepMap[date]=(sleepMap[date]||0)+mins;
+      if(!(r.getAttribute('value')||'').includes('Asleep')) return;
+      const startDate=appleZeit(r.getAttribute('startDate')), endDate=appleZeit(r.getAttribute('endDate'));
+      if(new Date(endDate)>new Date(startDate)) schlafRoh.push({startDate,endDate});
     });
-    Object.entries(sleepMap).forEach(([date,mins])=>{
+    healthNaechte(schlafRoh).forEach(({date,hours})=>{
       entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',
-        data:{hours:+(mins/60).toFixed(1),quality:3,note:'Apple Health'}});
+        data:{hours,quality:3,note:'Apple Health'}});
       sl++;
     });
     // Schritte
-    const stepsMap={};
+    const schritteRoh=[];
     doc.querySelectorAll('Record[type="HKQuantityTypeIdentifierStepCount"]').forEach(r=>{
       const date=r.getAttribute('startDate')?.slice(0,10);
-      const val=parseInt(r.getAttribute('value'));
-      if(date&&!isNaN(val)) stepsMap[date]=(stepsMap[date]||0)+val;
+      const steps=parseInt(r.getAttribute('value'));
+      if(date&&!isNaN(steps)) schritteRoh.push({date,steps,quelle:r.getAttribute('sourceName')||'',
+        von:+new Date(appleZeit(r.getAttribute('startDate'))),bis:+new Date(appleZeit(r.getAttribute('endDate')))});
     });
-    Object.entries(stepsMap).forEach(([date,steps])=>{
+    exportSchritte(schritteRoh).forEach(({date,steps})=>{
       entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',
         data:{steps,note:'Apple Health'}});
       sc++;
@@ -4792,7 +4823,7 @@ function HealthImport({ onImport, settings }) {
 
       {state==='preview'&&parsed&&<>
         <div style={{fontSize:13,fontWeight:600,marginBottom:8,color:C.accent}}>
-          {parsed.stats?.source||'Import'} — {parsed.entries.length.toLocaleString(LOC)} Einträge
+          {parsed.stats?.source||'Import'} — {anzEintraege(parsed.entries.length)}
         </div>
         <div style={{fontSize:12,color:C.muted,marginBottom:10}}>
           Zeitraum: {fmtD(parsed.from)} — {fmtD(parsed.to)}
@@ -5687,12 +5718,12 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
       color: C.muted,
       icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>,
       title: 'Statistik',
-      summary: () => `${totalEntries} Einträge · ${trackingDays} Tage`,
+      summary: () => `${anzEintraege(totalEntries)} · ${anzTage(trackingDays)}`,
       viewRows: () => [
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.10' },
+        { label:'Version',          value: 'v9.15' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5924,7 +5955,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
             </div>
         }
         <div style={{fontSize:11,color:C.hint,marginTop:isEditing?8:4}}>
-          {totalEntries} Einträge · {trackingDays} Tage getrackt
+          {`${anzEintraege(totalEntries)} · ${anzTage(trackingDays)} getrackt`}
         </div>
         {isEditing
           ? <div style={{display:'flex',gap:8,marginTop:12}}>
@@ -6349,12 +6380,51 @@ function useStable(render) {
 }
 
 // ── Main App ──────────────────────────────────────────────────────────────────
+// Druckansicht für "PDF" im Web (v9.13): alle Einträge, neueste zuerst
+function DruckBericht({ entries }) {
+  useEffect(()=>{
+    document.body.classList.add('druckt');
+    return ()=>document.body.classList.remove('druckt');
+  },[]);
+  const tage={};
+  [...entries].sort((a,b)=>b.date.localeCompare(a.date)||(b.ts||0)-(a.ts||0)).forEach(e=>{ (tage[e.date]=tage[e.date]||[]).push(e); });
+  // Werte, die die Kurzzeile im Journal weglässt
+  const zusatz = ({type,data:d}) => {
+    if (type==='gewicht' && d.fat) return `Körperfett ${zahl(d.fat)} %`;
+    if (type==='stimmung' && d.stress!=null) return `Stress ${d.stress}/10`;
+    if (type==='sport' && d.calories) return `${d.calories} kcal`;
+    if (type==='koerpermass') return [d.brust&&`Brust ${lAnz(d.brust)}${lU}`, d.arm&&`Arm ${lAnz(d.arm)}${lU}`].filter(Boolean).join(' · ');
+    return '';
+  };
+  return ReactDOM.createPortal(
+    <div id="druck">
+      <style>{`#druck{display:none}
+@media print{ html,body{height:auto!important;overflow:visible!important;background:#fff!important}
+body.druckt #root{display:none!important}
+body.druckt #druck{display:block;color:#000;font:12px/1.5 system-ui,sans-serif}
+#druck h2{font-size:13px;margin:14px 0 4px;border-bottom:1px solid #999;break-after:avoid}
+#druck p{margin:0 0 3px;break-inside:avoid}}`}</style>
+      <h1>Vohla – Tagebuch</h1>
+      <p>{anzEintraege(entries.length)}</p>
+      {Object.entries(tage).map(([tag,liste])=><section key={tag}>
+        <h2>{fmtD(tag)}</h2>
+        {liste.map(e=><p key={e.id}>
+          <b>{METRICS[e.type]?.label||e.type}</b>{': '}{preview(e)}{zusatz(e) ? ' · ' : ''}{zusatz(e)}
+          {e.data?.note ? <i>{' – '}{e.data.note}</i> : null}
+        </p>)}
+      </section>)}
+    </div>, document.body);
+}
+
 function App() {
   const [tab,setTab]           = useState('dashboard');
   const [entries,setEntries]   = useState(()=>store.get('entries')||[]);
   const [settings,setSettings] = useState(()=>store.get('settings')||{height:175,kalorienZiel:2000,wasserZiel:2000,chartOrder:null,alter:null});
   const [activeForm,setAF]     = useState(null);
   const [mehrOffen,setMehrOffen] = useState(false);
+  const [druck,setDruck]         = useState(0);   // >0: Druckansicht für PDF angefordert
+  // Hier oben, damit ein Neuzeichnen der Ansicht den Druckdialog nicht noch einmal öffnet
+  useEffect(()=>{ if(!druck) return; const t=setTimeout(()=>window.print(),50); return ()=>clearTimeout(t); },[druck]);
   const [range,setRange]       = useState('30d');
   const [customFrom,setCF]     = useState('');
   const [customTo,  setCT]     = useState('');
@@ -6455,7 +6525,7 @@ function App() {
         store.set('hl_dismissed_tips',[...new Set([...(store.get('hl_dismissed_tips')||[]),...backup.dismissedTips])]);
     }
     const skipped = newEntries.length-added.length;
-    setImportInfo(`${added.length} Einträge importiert, ${skipped} schon vorhanden übersprungen.`);
+    setImportInfo(`${anzEintraege(added.length)} importiert, ${skipped} schon vorhanden übersprungen.`);
     setTimeout(()=>setImportInfo(null),6000);
   },[entries]);
 
@@ -6634,10 +6704,25 @@ function App() {
   };
 
   const exportXLSX = async () => {
+    if (!entries.length) return window.alert('Noch keine Einträge zum Exportieren.');
     try { await ladeSkript('xlsx-0.18.5.js'); } catch(e) { return window.alert(e.message); }
     const wb=XLSX.utils.book_new();
+    // Lesbare Spaltenüberschriften. Werte sind wie gespeichert (kg, cm, deutsch).
+    const SPALTEN = {
+      weight:'Gewicht (kg)', fat:'Fett (g)', bmi:'BMI', note:'Notiz',
+      sportType:'Sportart', duration:'Dauer (min)', intensity:'Intensität', calories:'Kalorien (kcal)', kcalAuto:'Kalorien automatisch', kcalKg:'Gerechnet mit Gewicht (kg)',
+      mood:'Stimmung', energy:'Energie', stress:'Stress',
+      mealTag:'Mahlzeit', water:'Wasser (ml)', mealQ:'Mahlzeit-Bewertung', protein:'Eiweiß (g)', carbs:'Kohlenhydrate (g)', sugar:'Zucker (g)', satFat:'Gesättigte Fettsäuren (g)', fiber:'Ballaststoffe (g)', salt:'Salz (g)',
+      productName:'Produkt', brand:'Marke', quantity:'Menge', unit:'Einheit', barcode:'Barcode', portionLabel:'Portion', portionG:'Portion (g)',
+      hours:'Stunden', quality:'Qualität', steps:'Schritte', bpm:'Puls (bpm)', context:'Kontext', category:'Einordnung',
+      sys:'Systolisch', dia:'Diastolisch', pulse:'Puls', classification:'Einordnung',
+      taille:'Taille (cm)', hufte:'Hüfte (cm)', brust:'Brust (cm)', arm:'Arm (cm)', whr:'Taille-Hüft-Verhältnis',
+      phase:'Phase', blutung:'Blutung', bbt:'Basaltemperatur', lh_test:'LH-Test', zervix:'Zervixschleim', symptome:'Symptome', zyklusTag:'Zyklustag', quelle:'Quelle',
+    };
+    // 'fat' ist beim Gewicht der Körperfettanteil, bei der Ernährung Gramm
+    const spalte = (typ,k) => tr(typ==='gewicht' && k==='fat' ? 'Körperfett (%)' : (SPALTEN[k] || k));
     Object.entries(METRICS).forEach(([key,m])=>{
-      const rows=entries.filter(e=>e.type===key).map(e=>{ const o={Datum:e.date}; Object.entries(e.data||{}).forEach(([k,v])=>{ o[k]=Array.isArray(v)?v.join(', '):(v&&typeof v==='object'?JSON.stringify(v):v); }); return o; });
+      const rows=entries.filter(e=>e.type===key).map(e=>{ const o={[tr('Datum')]:e.date}; Object.entries(e.data||{}).forEach(([k,v])=>{ o[spalte(key,k)]=Array.isArray(v)?v.join(', '):(v&&typeof v==='object'?JSON.stringify(v):v); }); return o; });
       if(rows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),tr(m.label));
     });
     const name=`Vohla_${toDay()}.xlsx`;
@@ -7540,7 +7625,7 @@ function App() {
         const mes=dayEs.filter(e=>e.type===key);
         secs.push({
           key, label:m.label, color:m.color, count:mes.length,
-          summary: mes.length ? (METRIC_SUMMARY[key]?.(mes)||`${mes.length} Einträge`) : 'Noch kein Eintrag',
+          summary: mes.length ? (METRIC_SUMMARY[key]?.(mes)||anzEintraege(mes.length)) : 'Noch kein Eintrag',
           detail: mes.length===0 ? null : ()=><>{mes.map(e=>{
             const lines=(METRIC_LINES[key]?.(e.data)||[]).filter(Boolean);
             return <div key={e.id} style={{background:C.card,borderRadius:8,padding:'12px 14px',marginBottom:8}}>
@@ -7649,8 +7734,8 @@ function App() {
 
       <Section id="export" label="Export" sub="Excel, PDF oder JSON-Backup herunterladen">
         {[
-          {label:'Excel (.xlsx)', sub:`${entries.length} Einträge, je Metrik ein Sheet`, action:exportXLSX, clr:C.success},
-          {label:'PDF',           sub:'Druckansicht öffnen → Als PDF speichern',         action:()=>window.print(), clr:C.accent},
+          {label:'Excel (.xlsx)', sub:`${anzEintraege(entries.length)}, je Metrik ein Sheet`, action:exportXLSX, clr:C.success},
+          {label:'PDF',           sub:'Druckansicht öffnen → Als PDF speichern',         action:()=>setDruck(n=>n+1), clr:C.accent},
           {label:'JSON Backup',   sub:'Rohdaten für Backup oder Import',                 action:exportJSON, clr:C.water},
         ].filter(b=>!(b.label==='PDF'&&nativ('Filesystem'))).map(b=>(
           <div key={b.label} style={{marginBottom:12}}>
@@ -7661,7 +7746,7 @@ function App() {
         ))}
       </Section>
 
-      <Section id="stats" label="Statistik" sub={`${entries.length} Einträge gesamt`}>
+      <Section id="stats" label="Statistik" sub={`${anzEintraege(entries.length)} gesamt`}>
         {Object.entries(METRICS).map(([key,m])=>{
           const n=entries.filter(e=>e.type===key).length;
           return <div key={key} style={{display:'flex',justifyContent:'space-between',alignItems:'center',
@@ -7741,7 +7826,7 @@ function App() {
           Deine Insights
         </div>
         <div style={{fontSize:11,color:C.muted,lineHeight:1.6}}>
-          Schlaf, Sport, Schritte, Essen und Trinken im Vergleich mit Stimmung, Energie und Stress. Basis: <strong style={{color:C.accent}}>{moodCount} Tage</strong> mit Stimmungseintrag. Trägst du vor 14 Uhr ein, zählen Sport und Schritte vom Vortag.
+          Schlaf, Sport, Schritte, Essen und Trinken im Vergleich mit Stimmung, Energie und Stress. Basis: <strong style={{color:C.accent}}>{anzTage(moodCount)}</strong> mit Stimmungseintrag. Trägst du vor 14 Uhr ein, zählen Sport und Schritte vom Vortag.
         </div>
       </div>
 
@@ -7935,8 +8020,8 @@ function App() {
           </button>
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
-          <span>{entries.length} Einträge · lokal</span>
-          <span>v9.10</span>
+          <span>{`${anzEintraege(entries.length)} · lokal`}</span>
+          <span>v9.15</span>
         </div>
       </header>
 
@@ -8100,6 +8185,7 @@ function App() {
         ))}
       </nav>
       {showLegal&&<RechtlichesPanel onClose={()=>setShowLegal(false)}/>}
+      {druck>0 && tab==='export' && <DruckBericht entries={entries}/>}
     </div>
   );
 }
