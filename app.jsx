@@ -5769,7 +5769,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.16' },
+        { label:'Version',          value: 'v9.17' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -6753,7 +6753,7 @@ function App() {
     if (!entries.length) return window.alert('Noch keine Einträge zum Exportieren.');
     try { await ladeSkript('xlsx-0.18.5.js'); } catch(e) { return window.alert(e.message); }
     const wb=XLSX.utils.book_new();
-    // Lesbare Spaltenüberschriften. Werte sind wie gespeichert (kg, cm, deutsch).
+    // Lesbare Spaltenüberschriften. Zahlen sind wie gespeichert (kg, cm).
     const SPALTEN = {
       weight:'Gewicht (kg)', fat:'Fett (g)', bmi:'BMI', note:'Notiz',
       sportType:'Sportart', duration:'Dauer (min)', intensity:'Intensität', calories:'Kalorien (kcal)', kcalAuto:'Kalorien automatisch', kcalKg:'Gerechnet mit Gewicht (kg)',
@@ -6767,8 +6767,16 @@ function App() {
     };
     // 'fat' ist beim Gewicht der Körperfettanteil, bei der Ernährung Gramm
     const spalte = (typ,k) => tr(typ==='gewicht' && k==='fat' ? 'Körperfett (%)' : (SPALTEN[k] || k));
+    // In der englischen App auch feste Auswahlwerte übersetzen; eigene Texte (Notiz, Produkt) bleiben
+    const FESTE = ['sportType','context','category','classification','mealTag','zervix','symptome','phase','lh_test'];
+    const wert = (k,v) => {
+      if (!IST_EN || !FESTE.includes(k)) return v;
+      if (k==='lh_test') return v==='positiv' ? 'positive' : v==='negativ' ? 'negative' : v;
+      if (k==='phase') return tr(ZYKLUS_PHASEN.find(p=>p.id===v)?.label || v);
+      return Array.isArray(v) ? v.map(tr) : tr(v);
+    };
     Object.entries(METRICS).forEach(([key,m])=>{
-      const rows=entries.filter(e=>e.type===key).map(e=>{ const o={[tr('Datum')]:e.date}; Object.entries(e.data||{}).forEach(([k,v])=>{ o[spalte(key,k)]=Array.isArray(v)?v.join(', '):(v&&typeof v==='object'?JSON.stringify(v):v); }); return o; });
+      const rows=entries.filter(e=>e.type===key).map(e=>{ const o={[tr('Datum')]:e.date}; Object.entries(e.data||{}).forEach(([k,roh])=>{ const v=wert(k,roh); o[spalte(key,k)]=Array.isArray(v)?v.join(', '):(v&&typeof v==='object'?JSON.stringify(v):v); }); return o; });
       if(rows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),tr(m.label));
     });
     const name=`Vohla_${toDay()}.xlsx`;
@@ -8067,7 +8075,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.16</span>
+          <span>v9.17</span>
         </div>
       </header>
 

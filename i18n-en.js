@@ -466,3 +466,5 @@ window.EN_PAIRS.push(['1 Eintrag','1 entry'],['1 Tag','1 day'],['1 Tag getrackt'
 ['Umfang in Zoll','Circumference in inches']);
 // Export ohne Einträge (v9.15)
 window.EN_PAIRS.push(['Noch keine Einträge zum Exportieren.','No entries to export yet.']);
+// Einstufungen Puls und Blutdruck (v9.17)
+window.EN_PAIRS.push(['Stark bradykard','Severe bradycardia'],['Bradykardie','Bradycardia'],['Tachykardie','Tachycardia'],['Hoch-Normal','High-normal'],['Hypertonie Grad 1','Hypertension grade 1'],['Hypertonie Grad 2','Hypertension grade 2'],['Hypertonie Grad 3','Hypertension grade 3']);
