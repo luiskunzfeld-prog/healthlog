@@ -4634,30 +4634,55 @@ function HealthImport({ onImport, settings }) {
     const zeilen=t.split(/\r?\n/).filter(l=>l.trim()&&!l.startsWith('#'));
     if(zeilen.length<2) return [];
     const kopfNorm=teile(zeilen[0]).map(h=>h.toLowerCase().replace(/\s*\(.*?\)\s*/g,'').replace(/\s+/g,' ').trim());
-    return zeilen.slice(1).map(l=>{ const v=teile(l); const o={}; kopfNorm.forEach((h,i)=>{ if(o[h]===undefined||o[h]==='') o[h]=v[i]||''; }); return o; });
+    const daten=zeilen.slice(1).map(l=>{ const v=teile(l); const o={}; kopfNorm.forEach((h,i)=>{ if(o[h]===undefined||o[h]==='') o[h]=v[i]||''; }); return o; });
+    // Spaltennamen mit Einheit, z. B. „weight (lbs)“
+    daten.kopf=teile(zeilen[0]).map(h=>h.toLowerCase());
+    daten.namen=kopfNorm;
+    return daten;
   };
-  const csvDatum = (d) => {
+  // Datum mit Schrägstrich: ob Tag oder Monat zuerst steht, gilt für die ganze Datei
+  const SCHRAEG = /^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?!\d)/;
+  const csvFolge = (zeilen) => {
+    let tag1=false, tag2=false, da=false;
+    zeilen.forEach(r=>{ const m=String(r.date||r.datum||'').trim().match(SCHRAEG);
+      if(m){ da=true; if(+m[1]>12) tag1=true; if(+m[2]>12) tag2=true; } });
+    if(!da) return null;
+    return tag1&&!tag2 ? 'tmj' : tag2&&!tag1 ? 'mtj' : 'unklar';
+  };
+  const DATUM_UNKLAR = 'CSV: Datum mit Schrägstrich ist nicht eindeutig (Tag oder Monat zuerst). Bitte als JJJJ-MM-TT speichern.';
+  const csvDatum = (d, folge) => {
     const x=String(d||'').trim();
     let m=x.match(/^(\d{4})-(\d{2})-(\d{2})/); if(m) return m[0];
     m=x.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/); if(m) return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
     m=x.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2})(?!\d)/); if(m) return '20'+m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+    m=x.match(SCHRAEG);
+    if(m&&(folge==='tmj'||folge==='mtj')){
+      const tag=folge==='tmj'?m[1]:m[2], monat=folge==='tmj'?m[2]:m[1], jahr=m[3].length===2?'20'+m[3]:m[3];
+      if(+monat>=1&&+monat<=12&&+tag>=1&&+tag<=31) return jahr+'-'+monat.padStart(2,'0')+'-'+tag.padStart(2,'0');
+    }
     return null;
   };
-  const csvZahl = (v) => {
-    let x=String(v==null?'':v).trim();
-    if(/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(x)) x=x.replace(/\./g,'');
-    x=x.replace(',','.');
+  // ganz = Feld ohne Nachkommastellen (Schritte, kcal, ml): dort trennen „,“ und „.“ Tausender
+  const csvZahl = (v, ganz) => {
+    let x=String(v==null?'':v).replace(/\s/g,'');
+    const k=x.lastIndexOf(','), p=x.lastIndexOf('.');
+    if(k>=0&&p>=0) x = k>p ? x.replace(/\./g,'').replace(',','.') : x.replace(/,/g,'');
+    else if(ganz&&/^[1-9]\d{0,2}([.,]\d{3})+$/.test(x)) x=x.replace(/[.,]/g,'');
+    else x=x.replace(',','.');
     const n=parseFloat(x); return isNaN(n)?0:n;
   };
 
   // ── MyFitnessPal CSV ──
   const parseMFP = (rawText, entries, errors) => {
     let food=0;
-    csvZeilen(rawText).forEach(row=>{
+    const zeilen=csvZeilen(rawText);
+    const folge=csvFolge(zeilen);
+    if(folge==='unklar') errors.push(DATUM_UNKLAR);
+    zeilen.forEach(row=>{
       try {
-        const date=csvDatum(row.date||row.datum);
-        const kcal=csvZahl(row.calories||row.energy||row.kalorien);
-        const water=csvZahl(row.water);
+        const date=csvDatum(row.date||row.datum, folge);
+        const kcal=csvZahl(row.calories||row.energy||row.kalorien, true);
+        const water=csvZahl(row.water, true);
         if(!date) return;
         if(kcal>0||water>0){
           entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'ernaehrung',
@@ -4678,16 +4703,22 @@ function HealthImport({ onImport, settings }) {
     const zeilen=csvZeilen(rawText);
     if(!zeilen.length){errors.push('CSV: Keine Daten gefunden'); return {source:'CSV',count:0};}
     if(!('date' in zeilen[0])&&!('datum' in zeilen[0])){errors.push('CSV: Keine Spalte „Datum“ oder „Date“ gefunden'); return {source:'CSV',count:0};}
+    const folge=csvFolge(zeilen);
+    if(folge==='unklar') errors.push(DATUM_UNKLAR);
+    // Gewichtsspalte und Einheit: Angabe im Spaltennamen zählt, sonst die Einstellung der App
+    const spalte=zeilen.namen.findIndex(h=>/^((weight|gewicht)([ _-]?(kg|lbs?|pounds))?|kg)$/.test(h));
+    const gewName=zeilen.namen[spalte], titel=zeilen.kopf[spalte]||'';
+    const pfund=/(^|[^a-z])(lbs?|pounds?)([^a-z]|$)/.test(titel) ? true : /kg|kilo/.test(titel) ? false : settings.units==='imperial';
     zeilen.forEach(row=>{
       try{
-        const date=csvDatum(row.date||row.datum);
+        const date=csvDatum(row.date||row.datum, folge);
         if(!date) return;
-        const schritte=row.steps||row.schritte, gew=row.weight||row.gewicht||row.kg;
-        if(schritte){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps:Math.round(csvZahl(schritte)),note:'CSV Import'}});count++;}
-        else if(gew){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:+csvZahl(gew).toFixed(1),fat:null,bmi:null,note:'CSV Import'}});count++;}
+        const schritte=row.steps||row.schritte, gew=csvZahl(row[gewName]);
+        if(schritte){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps:Math.round(csvZahl(schritte, true)),note:'CSV Import'}});count++;}
+        if(gew>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:pfund?+(gew/LB_PRO_KG).toFixed(2):+gew.toFixed(1),fat:null,bmi:null,note:'CSV Import'}});count++;}
       }catch(e){errors.push('CSV: '+e.message);}
     });
-    if(!count) errors.push('CSV: Keine Zeilen mit Schritten oder Gewicht erkannt. Erwartet: Spalten Datum und Schritte oder Gewicht.');
+    if(!count&&folge!=='unklar') errors.push('CSV: Keine Zeilen mit Schritten oder Gewicht erkannt. Erwartet: Spalten Datum und Schritte oder Gewicht.');
     return {source:'CSV',count};
   };
 
@@ -5769,7 +5800,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.17' },
+        { label:'Version',          value: 'v9.18' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -8075,7 +8106,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.17</span>
+          <span>v9.18</span>
         </div>
       </header>
 
