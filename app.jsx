@@ -197,6 +197,51 @@ const latestWeight = entries => {
 };
 const byNewest = (a,b) => ((b.ts||0)-(a.ts||0)) || ((b.createdAt||0)-(a.createdAt||0));
 
+// ── Beschädigte Daten abfangen ───────────────────────────────────────────────
+// Ein kaputtes Backup oder ein kaputter Speicher darf die App nicht leer lassen.
+const istObjekt = v => !!v && typeof v==='object' && !Array.isArray(v);
+const zahlOderNull = v => { if(typeof v==='string'){ const n=Number(v.trim().replace(',','.')); return v.trim()&&Number.isFinite(n)?n:null; } return Number.isFinite(v)?v:null; };
+const ZAHLFELDER = ['weight','fat','bmi','duration','intensity','calories','hours','quality','steps','mood','energy','stress','bpm','sys','dia','pulse','water','mealQ','protein','carbs','taille','hufte','brust','arm','whr','bbt','blutung','zyklusTag','quantity'];
+// Beim Laden wird nur aussortiert, was die Anzeige abstürzen lässt; beim Import auch Unvollständiges
+const PFLICHT_LADEN  = { schritte:['steps'] };
+const PFLICHT_IMPORT = { gewicht:['weight'], sport:['duration'], schlaf:['hours'], schritte:['steps'], stimmung:['mood'], herz:['bpm'], blutdruck:['sys','dia'] };
+const pruefeEintrag = (e, pflicht) => {
+  if (!istObjekt(e) || !Object.prototype.hasOwnProperty.call(METRICS,e.type) || !istObjekt(e.data)) return null;
+  const d = typeof e.date==='string' && /^\d{4}-\d\d-\d\d$/.test(e.date) ? new Date(e.date+'T12:00:00Z') : null;
+  if (!d || isNaN(d) || d.toISOString().slice(0,10)!==e.date) return null;
+  let data = e.data;
+  const setze = (k,v) => { if(data===e.data) data={...data}; data[k]=v; };
+  ZAHLFELDER.forEach(k=>{ const v=data[k]; if(v!=null && zahlOderNull(v)!==v) setze(k,zahlOderNull(v)); });
+  if (data.symptome!=null && !Array.isArray(data.symptome)) setze('symptome',[]);
+  if (data.note!=null && typeof data.note!=='string') setze('note',String(data.note));
+  if (data.sportType!=null && typeof data.sportType!=='string') setze('sportType','Sonstiges');
+  if ((pflicht[e.type]||[]).some(k=>data[k]==null)) return null;
+  const ts = Number.isFinite(e.ts) ? e.ts : d.getTime();
+  return data===e.data && ts===e.ts && e.id ? e : {...e, id:e.id||uid(), ts, data};
+};
+const ladeEintraege = () => {
+  const roh = store.get('entries');
+  if (roh==null) return [];
+  const gut = (Array.isArray(roh)?roh:[]).map(e=>pruefeEintrag(e,PFLICHT_LADEN)).filter(Boolean);
+  if (!Array.isArray(roh) || gut.length<roh.length) {
+    // Original aufheben, bevor die App ohne die kaputten Einträge speichert
+    try{ localStorage.setItem('entries_defekt',JSON.stringify(roh)); }catch{}
+    store.report('teilweise');
+  }
+  return gut;
+};
+const ZAHL_EINSTELLUNGEN = ['height','alter','zielgewicht','startWeight','kalorienZiel','wasserZiel','schritteZiel','schlafZiel','sportZiel','proteinZiel','kohlenhydrateZiel','fettZiel','ballaststoffeZiel'];
+const saubereEinstellungen = s => {
+  if (!istObjekt(s)) return null;
+  const n = {...s};
+  // Gültige Werte bleiben, wie sie gespeichert sind (auch als Text oder leer)
+  ZAHL_EINSTELLUNGEN.forEach(k=>{ if(n[k]!=null && n[k]!=='' && zahlOderNull(n[k])==null) delete n[k]; });
+  ['bereiche','ruhetage','chartOrder'].forEach(k=>{ if(n[k]!=null && !Array.isArray(n[k])) delete n[k]; });
+  ['userName','accentColor','sex'].forEach(k=>{ if(n[k]!=null && typeof n[k]!=='string') delete n[k]; });
+  return n;
+};
+const saubereRezepte = l => (Array.isArray(l)?l:[]).filter(r=>istObjekt(r) && r.id!=null && typeof r.name==='string' && Array.isArray(r.zutaten) && r.zutaten.every(istObjekt) && istObjekt(r.gesamt));
+
 // ── Import zusammenführen ────────────────────────────────────────────────────
 // Gleicher Inhalt = gleicher Typ, Tag und Werte. Gezählt wird pro Vorkommen,
 // damit z. B. zwei echte Gläser Wasser am selben Tag erhalten bleiben.
@@ -2421,7 +2466,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries, dismissed,
   const [mealTag,  setMT]   = useState(initialData?.mealTag||'');
 
   // ── Rezepte ──────────────────────────────────────────────────────────────
-  const [rezepte,      setRezepte]     = useState(()=>store.get('hl_rezepte')||[]);
+  const [rezepte,      setRezepte]     = useState(()=>saubereRezepte(store.get('hl_rezepte')));
   const [rezeptMode,   setRezeptMode]  = useState(null); // null | 'neu' | 'edit'
   const [editRezeptId, setEditRezId]   = useState(null);
   const [rezName,      setRezName]     = useState('');
@@ -4182,7 +4227,7 @@ function preview(e) {
     const ph=ZYKLUS_PHASEN.find(p=>p.id===d.phase);
     const bl=d.blutung>0?`  ·  Blutung: ${ZYKLUS_BLUTUNG[d.blutung]}`:'';
     const sym=d.symptome?.length?`  ·  ${d.symptome.slice(0,2).join(', ')}`:'';
-    return `${ph?ph.icon+' '+ph.label:'Kein Phase'}${bl}${sym}`;
+    return `${ph?ph.icon+' '+ph.label:'Keine Phase'}${bl}${sym}`;
   }
   return '';
 }
@@ -4794,9 +4839,12 @@ function HealthImport({ onImport, settings }) {
   const parseVitoraJSON = (rawText, entries, errors) => {
     try{
       const j=JSON.parse(rawText);
-      const imported=(j.entries||[]).filter(e=>e.id&&e.date&&e.type&&e.data);
+      const alle=Array.isArray(j.entries)?j.entries:[];
+      const imported=alle.map(e=>pruefeEintrag(e,PFLICHT_IMPORT)).filter(Boolean);
       imported.forEach(e=>entries.push(e));
-      const backup={ settings:j.settings||null, rezepte:j.rezepte||[], dismissedTips:j.dismissedTips||[] };
+      const kaputt=alle.length-imported.length;
+      if(kaputt) errors.push(kaputt===1?'1 beschädigter Eintrag übersprungen.':`${kaputt} beschädigte Einträge übersprungen.`);
+      const backup={ settings:saubereEinstellungen(j.settings), rezepte:saubereRezepte(j.rezepte), dismissedTips:(Array.isArray(j.dismissedTips)?j.dismissedTips:[]).filter(x=>typeof x==='string') };
       return {source:'Vohla Backup',count:imported.length,backup};
     }catch(e){errors.push('JSON: '+e.message);return {source:'Vohla Backup',count:0};}
   };
@@ -5869,7 +5917,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.24' },
+        { label:'Version',          value: 'v9.25' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -6564,8 +6612,8 @@ body.druckt #druck{display:block;color:#000;font:12px/1.5 system-ui,sans-serif}
 
 function App() {
   const [tab,setTab]           = useState('dashboard');
-  const [entries,setEntries]   = useState(()=>store.get('entries')||[]);
-  const [settings,setSettings] = useState(()=>store.get('settings')||{height:175,kalorienZiel:2000,wasserZiel:2000,chartOrder:null,alter:null});
+  const [entries,setEntries]   = useState(ladeEintraege);
+  const [settings,setSettings] = useState(()=>saubereEinstellungen(store.get('settings'))||{height:175,kalorienZiel:2000,wasserZiel:2000,chartOrder:null,alter:null});
   const [activeForm,setAF]     = useState(null);
   const [mehrOffen,setMehrOffen] = useState(false);
   const [druck,setDruck]         = useState(0);   // >0: Druckansicht für PDF angefordert
@@ -8185,7 +8233,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.24</span>
+          <span>v9.25</span>
         </div>
       </header>
 
@@ -8193,6 +8241,8 @@ function App() {
         <div role="alert" style={{flexShrink:0,padding:'10px 20px',background:`${C.danger}22`,color:C.text,fontSize:12,lineHeight:1.6}}>
           {storageProblem==='speichern'
             ? 'Speichern fehlgeschlagen. Lade jetzt ein Backup herunter: Daten → Export.'
+            : storageProblem==='teilweise'
+            ? 'Einige gespeicherte Einträge waren beschädigt und werden nicht angezeigt. Eine Kopie wurde aufbewahrt.'
             : 'Gespeicherte Daten waren nicht lesbar. Eine Kopie wurde aufbewahrt. Spiele dein letztes Backup ein.'}
         </div>
       )}
