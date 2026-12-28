@@ -4247,7 +4247,7 @@ function HealthImport({ onImport, settings }) {
   const detectFormat = (zipFiles, rawText) => {
     const names = Object.keys(zipFiles||{}).map(n=>n.toLowerCase());
     if (names.some(n=>n.includes('export.xml'))) return 'apple';
-    if (names.some(n=>n.includes('workout-') || n.includes('sleep-') || n.includes('body_weight') || /(^|\/)(steps|weight|exercise)-[\d-]+\.json$/.test(n))) return 'fitbit';
+    if (names.some(n=>n.includes('_googledata/') || n.includes('workout-') || n.includes('sleep-') || n.includes('body_weight') || /(^|\/)(steps|weight|exercise)-[\d-]+\.json$/.test(n))) return 'fitbit';
     if (names.some(n=>n.includes('com.samsung.shealth'))) return 'samsung';
     if (names.some(n=>n.includes('activities') && n.endsWith('.json'))) return 'garmin';
     if (names.some(n=>n.includes('daily_activity_metrics') || n.includes('daily activity metrics'))) return 'google';
@@ -4538,11 +4538,49 @@ function HealthImport({ onImport, settings }) {
     const FB_SPORT = {Run:'Laufen',Treadmill:'Laufen',Walk:'Wandern',Hike:'Wandern',Bike:'Radfahren','Outdoor Bike':'Radfahren',
       Swim:'Schwimmen',Swimming:'Schwimmen',Yoga:'Yoga',Weights:'Gym','Weight Training':'Gym',HIIT:'HIIT','Interval Workout':'HIIT'};
     const gewichtTage = {}, schrittTage = {};
+    // Google Health (seit 2026): CSV-Dateien, Zeitstempel in UTC
+    const csvSchritte = {}, csvGewicht = {}, csvFett = {}, csvSchlaf = {}, csvSport = [], jsonSchlafTage = new Set(), jsonSport = [];
+    // Uhrzeit, wie sie dasteht (MM/TT/JJ oder ISO ohne Zeitzone), als Zahl zum Vergleichen
+    const wandZeit = v => { const t=String(v||''); const m=t.match(/^(\d\d)\/(\d\d)\/(\d\d) (\d\d):(\d\d)/);
+      return m ? Date.UTC(2000+ +m[3],m[1]-1,+m[2],+m[4],+m[5]) : Date.parse(t.slice(0,19)+'Z'); };
+    const zeit = v => new Date(String(v||'').trim().replace(' ','T').replace(/([+-]\d\d)(\d\d)$/,'$1:$2'));
+    const ortsTag = d => isNaN(d) ? '' : d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    // Tag am Aufnahmeort, wenn die Zeile ihren Abstand zu UTC mitbringt
+    const tagMitAbstand = (v,abstand) => { const d=zeit(v); const m=String(abstand||'').match(/^([+-])(\d\d):?(\d\d)$/);
+      if(isNaN(d)) return ''; if(!m) return ortsTag(d);
+      return new Date(d.getTime()+(m[1]==='-'?-1:1)*(+m[2]*60+ +m[3])*60000).toISOString().slice(0,10); };
+    const googleCsv = (datei,content) => {
+      if(/^steps(_[^/]*)?\.csv$/.test(datei)) csvZeilen(content).forEach(r=>{
+        const date=ortsTag(zeit(r.timestamp)), n=csvZahl(r.steps,true), quelle=r['data source']||'';
+        if(date&&n>0){ const t=csvSchritte[date]||(csvSchritte[date]={}); t[quelle]=(t[quelle]||0)+n; }
+      });
+      else if(/^weight(_[^/]*)?\.csv$/.test(datei)) csvZeilen(content).forEach(r=>{
+        const d=zeit(r.timestamp), date=ortsTag(d), kg=+(csvZahl(r['weight grams'])/1000).toFixed(2);
+        if(date&&kg>=20&&kg<=400&&!(csvGewicht[date]?.t>d.getTime())) csvGewicht[date]={t:d.getTime(),kg};
+      });
+      else if(/^body_fat(_[^/]*)?\.csv$/.test(datei)) csvZeilen(content).forEach(r=>{
+        const date=ortsTag(zeit(r.timestamp)), f=csvZahl(r['body fat percentage']);
+        if(date&&f>0&&f<80) csvFett[date]=+f.toFixed(1);
+      });
+      else if(/^usersleeps(_[^/]*)?\.csv$/.test(datei)) csvZeilen(content).forEach(r=>{
+        const date=tagMitAbstand(r.sleep_end,r.end_utc_offset), h=+(csvZahl(r.minutes_asleep)/60).toFixed(1);
+        // Dieselbe Nacht kann aus mehreren Quellen kommen: die längste zählt
+        if(date&&h>0&&h<=24&&!(csvSchlaf[date]>=h)) csvSchlaf[date]=h;
+      });
+      else if(/^userexercises(_[^/]*)?\.csv$/.test(datei)) csvZeilen(content).forEach(r=>{
+        const date=tagMitAbstand(r.exercise_start,r.utc_offset), dauer=Math.round((zeit(r.exercise_end)-zeit(r.exercise_start))/60000);
+        const kcal=Math.round(csvZahl(r.tracker_total_calories)||csvZahl(r.manually_logged_total_calories));
+        const utc=zeit(r.exercise_start).getTime(), m=String(r.utc_offset||'').match(/^([+-])(\d\d):?(\d\d)$/);
+        const lokal=utc+(m?(m[1]==='-'?-1:1)*(+m[2]*60+ +m[3]):-new Date(utc).getTimezoneOffset())*60000;
+        if(date&&dauer>0&&dauer<=1440) csvSport.push({date,dauer,art:r.activity_name,kcal:kcal>0?kcal:null,utc,lokal});
+      });
+    };
     allFiles.forEach(([name,content])=>{
       const ln=name.toLowerCase();
       try{
+        if(ln.endsWith('.csv')){ googleCsv(ln.split('/').pop(),content); }
         // Gewicht
-        if(ln.includes('weight')){
+        else if(ln.includes('weight')){
           const d=tryParse(content); if(!Array.isArray(d)) return;
           d.forEach(r=>{
             const date=tagVon(r.date||r.logId);
@@ -4562,7 +4600,7 @@ function HealthImport({ onImport, settings }) {
           (Array.isArray(d)?d:(d.sleep||[])).forEach(r=>{
             const date=(r.dateOfSleep||r.startTime||'').slice(0,10);
             const dur=parseFloat(r.minutesAsleep||0)/60||parseFloat(r.duration||0)/3600000;
-            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',data:{hours:+(dur.toFixed(1)),quality:3,note:'Fitbit'}});sl++;}
+            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',data:{hours:+(dur.toFixed(1)),quality:3,note:'Fitbit'}});sl++;jsonSchlafTage.add(date);}
           });
         }
         // Aktivitäten
@@ -4571,7 +4609,7 @@ function HealthImport({ onImport, settings }) {
           d.forEach(r=>{
             const date=tagVon(r.startTime||r.originalStartTime);
             const dur=parseInt(r.activeDuration||r.duration||0)/60000||parseInt(r.activeDuration||0);
-            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:FB_SPORT[r.activityName]||'Sonstiges',duration:Math.round(dur),intensity:3,calories:r.calories?parseInt(r.calories):null,note:'Fitbit'}});sp++;}
+            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:FB_SPORT[r.activityName]||'Sonstiges',duration:Math.round(dur),intensity:3,calories:r.calories?parseInt(r.calories):null,note:'Fitbit'}});sp++;jsonSport.push({s:wandZeit(r.startTime||r.originalStartTime),dauer:Math.round(dur)});}
           });
         }
         // Schritte
@@ -4586,6 +4624,25 @@ function HealthImport({ onImport, settings }) {
       }catch(e){errors.push('Fitbit '+name+': '+e.message);}
     });
     const neu=(date,type,data)=>entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type,data});
+    // CSV-Werte nur für Tage, die nicht schon aus den JSON-Dateien kommen
+    Object.entries(csvSchritte).forEach(([date,quellen])=>{
+      if(schrittTage[date]) return;
+      // Nicht über Quellen addieren; Health Connect nur, wenn es sonst nichts gibt
+      const alle=Object.entries(quellen), eigene=alle.filter(([q])=>!/health\s*connect/i.test(q));
+      schrittTage[date]=Math.round(Math.max(...(eigene.length?eigene:alle).map(([,n])=>n)));
+    });
+    Object.entries(csvGewicht).forEach(([date,x])=>{ if(!gewichtTage[date]) gewichtTage[date]={kg:x.kg,fat:csvFett[date]??null}; });
+    Object.entries(csvSchlaf).forEach(([date,hours])=>{ if(!jsonSchlafTage.has(date)){ neu(date,'schlaf',{hours,quality:3,note:'Fitbit'}); sl++; } });
+    // Dieselbe Einheit erkennt man am Beginn (±5 Min) und an der Dauer, nicht nur am Tag
+    const gleich=(a,b,da,db)=>Math.abs(a-b)<=300000&&Math.abs(da-db)<=2;
+    csvSport.sort((a,b)=>(b.kcal?1:0)-(a.kcal?1:0));
+    const offen=csvSport.filter((x,i)=>!csvSport.slice(0,i).some(y=>gleich(x.utc,y.utc,x.dauer,y.dauer)));
+    // Schon aus den JSON-Dateien da? Dort steht je nach Export Ortszeit oder UTC
+    ['lokal','utc'].forEach(feld=>jsonSport.forEach(j=>{ if(j.weg) return;
+      const i=offen.findIndex(x=>gleich(x[feld],j.s,x.dauer,j.dauer)); if(i>=0){ offen.splice(i,1); j.weg=true; } }));
+    offen.forEach(x=>{
+      neu(x.date,'sport',{sportType:FB_SPORT[x.art]||'Sonstiges',duration:x.dauer,intensity:3,calories:x.kcal,note:'Fitbit'}); sp++;
+    });
     Object.entries(gewichtTage).forEach(([date,x])=>{ neu(date,'gewicht',{weight:x.kg,fat:x.fat,bmi:calcBMI(x.kg,settings.height),note:'Fitbit'}); gw++; });
     Object.entries(schrittTage).forEach(([date,steps])=>{ neu(date,'schritte',{steps,note:'Fitbit'}); sc++; });
     return {source:'Fitbit',gw,sp,sl,sc};
@@ -4874,7 +4931,9 @@ function HealthImport({ onImport, settings }) {
         zipFiles={};
         for(const [name,entry] of Object.entries(zip.files)){
           // Große Messreihen (Puls, Kalorien, Strecke je Minute) und Nicht-Textdateien werden nicht gebraucht
-          if(!entry.dir && /\.(csv|json|xml|txt)$/i.test(name) && !/(^|\/)(heart_rate|calories|distance|altitude|sedentary_minutes|lightly_active_minutes|moderately_active_minutes|very_active_minutes|time_in_heart_rate_zones)-/i.test(name)) {
+          // Aus den „…_GoogleData“-Ordnern nur das Ausgewertete laden (Puls usw. wäre viel zu groß)
+          const unnoetig = /_GoogleData\//i.test(name) && !/(^|\/)(steps|weight|body_fat|usersleeps|userexercises)(_[^/]*)?\.csv$/i.test(name);
+          if(!entry.dir && !unnoetig && /\.(csv|json|xml|txt)$/i.test(name) && !/(^|\/)(heart_rate|calories|distance|altitude|sedentary_minutes|lightly_active_minutes|moderately_active_minutes|very_active_minutes|time_in_heart_rate_zones)-/i.test(name)) {
             try{zipFiles[name]=await entry.async('string');}
             catch{errors.push('Konnte nicht lesen: '+name);}
           }
@@ -4971,7 +5030,7 @@ function HealthImport({ onImport, settings }) {
     apple:'Health App → Profil-Bild → Alle Gesundheitsdaten exportieren → ZIP auswählen',
     google:'Google Takeout → Fit → ZIP auswählen',
     samsung:'Samsung Health → Einstellungen → Persönliche Daten herunterladen → Ordner als ZIP packen und auswählen',
-    fitbit:'Google Takeout → Fitbit → ZIP auswählen',
+    fitbit:'Google Takeout → Google Health (früher Fitbit) → ZIP auswählen',
     mfp:'MyFitnessPal → Daten exportieren → diary.csv auswählen',
     json:'Vohla → Daten → JSON Backup → Datei auswählen',
     csv:'CSV mit Spalten Datum und Schritte oder Gewicht (Komma oder Semikolon, auch 01.12.2026)',
@@ -5917,7 +5976,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.27' },
+        { label:'Version',          value: 'v9.29' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -8233,7 +8292,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.27</span>
+          <span>v9.29</span>
         </div>
       </header>
 
