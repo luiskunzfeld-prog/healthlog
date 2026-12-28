@@ -5118,9 +5118,9 @@ function HealthImport({ onImport, settings }) {
       </>}
 
       {state==='done'&&<>
-        <div style={{fontSize:12,color:C.success,marginBottom:14,padding:'10px 14px',background:`${C.success}14`,borderRadius:8}}>
+        {store.problem!=='speichern'&&<div style={{fontSize:12,color:C.success,marginBottom:14,padding:'10px 14px',background:`${C.success}14`,borderRadius:8}}>
           Import abgeschlossen.
-        </div>
+        </div>}
         <button style={ST.outbtn(C.muted)} onClick={reset}>Weiteren Import</button>
       </>}
 
@@ -5976,7 +5976,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.30' },
+        { label:'Version',          value: 'v9.31' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -8292,20 +8292,20 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.30</span>
+          <span>v9.31</span>
         </div>
       </header>
 
       {storageProblem&&(
         <div role="alert" style={{flexShrink:0,padding:'10px 20px',background:`${C.danger}22`,color:C.text,fontSize:12,lineHeight:1.6}}>
           {storageProblem==='speichern'
-            ? 'Speichern fehlgeschlagen. Lade jetzt ein Backup herunter: Daten → Export.'
+            ? 'Speichern fehlgeschlagen. Neue Änderungen sind nach dem Schließen weg. Lade jetzt ein Backup herunter: Daten → Export.'
             : storageProblem==='teilweise'
             ? 'Einige gespeicherte Einträge waren beschädigt und werden nicht angezeigt. Eine Kopie wurde aufbewahrt.'
             : 'Gespeicherte Daten waren nicht lesbar. Eine Kopie wurde aufbewahrt. Spiele dein letztes Backup ein.'}
         </div>
       )}
-      {importInfo&&(
+      {importInfo&&storageProblem!=='speichern'&&(
         <div role="status" style={{flexShrink:0,padding:'10px 20px',background:`${C.success}22`,color:C.text,fontSize:12,lineHeight:1.6}}>
           {importInfo}
         </div>
