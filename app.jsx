@@ -5917,7 +5917,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.25' },
+        { label:'Version',          value: 'v9.26' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -6708,9 +6708,9 @@ function App() {
   },[]);
 
   const importHealth = useCallback((newEntries, backup)=>{
-    // Trainings, die früher ohne Kalorien importiert wurden: Kalorien nachtragen statt doppelt anlegen
+    // Trainings ohne Kalorien oder nur mit Schätzwert: gemessene Kalorien nachtragen statt doppelt anlegen
     const nachtrag = new Map();
-    const offen = backup ? [] : entries.filter(e=>e.type==='sport'&&e.data.note==='Apple Health'&&e.data.calories==null);
+    const offen = backup ? [] : entries.filter(e=>e.type==='sport'&&e.data.note==='Apple Health'&&(e.data.calories==null||e.data.kcalAuto));
     const rest = !offen.length ? newEntries : newEntries.filter(n=>{
       if (n.type!=='sport'||n.data.note!=='Apple Health'||n.data.calories==null) return true;
       const alt = offen.find(e=>!nachtrag.has(e.id)&&e.date===n.date&&e.data.sportType===n.data.sportType&&e.data.duration===n.data.duration);
@@ -6718,7 +6718,7 @@ function App() {
       return !alt;
     });
     const added = mergeImport(entries, rest, !!backup);
-    setEntries(prev=>[...added,...prev.map(e=>nachtrag.has(e.id)?{...e,data:{...e.data,calories:nachtrag.get(e.id)}}:e)].sort(byNewest));
+    setEntries(prev=>[...added,...prev.map(e=>nachtrag.has(e.id)?{...e,data:{...e.data,calories:nachtrag.get(e.id),...(e.data.kcalAuto?{kcalAuto:false}:{})}}:e)].sort(byNewest));
     if (backup) {
       if (backup.settings) setSettings(prev=>({...prev,...backup.settings}));
       const have = store.get('hl_rezepte')||[];
@@ -8233,7 +8233,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.25</span>
+          <span>v9.26</span>
         </div>
       </header>
 
