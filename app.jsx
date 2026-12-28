@@ -32,17 +32,24 @@ const IMP = (()=>{
 })();
 const LB_PRO_KG = 2.2046226218, CM_PRO_ZOLL = 2.54;
 const wU = IMP ? 'lb' : 'kg', lU = IMP ? 'in' : 'cm';
+// Getränke: gespeichert in ml, bei Imperial Anzeige und Eingabe in US fl oz
+const ML_PRO_FLOZ = 29.5735, vU = IMP ? 'fl oz' : 'ml';
 const istZahl = v => v!=null && v!=='' && Number.isFinite(+v);
 const wAnz = kg => !IMP || !istZahl(kg) ? kg : +(kg*LB_PRO_KG).toFixed(1);
 const wEin = v => IMP ? +(+v/LB_PRO_KG).toFixed(2) : +v;
 const lAnz = cm => !IMP || !istZahl(cm) ? cm : +(cm/CM_PRO_ZOLL).toFixed(1);
 const lEin = v => IMP ? +(+v*CM_PRO_ZOLL).toFixed(2) : +v;
+const vAnz = ml => !IMP || !istZahl(ml) ? ml : +(ml/ML_PRO_FLOZ).toFixed(1);
+const vEin = v => IMP ? Math.round(+v*ML_PRO_FLOZ) : +v;
+// Unverändertes Feld beim Bearbeiten: gespeicherten Wert behalten, sonst verschiebt ihn die Umrechnung
+const wBleibt = (eingabe, alt) => alt!=null && eingabe===String(wAnz(alt)) ? alt : wEin(eingabe);
+const lBleibt = (eingabe, alt) => alt!=null && eingabe===String(lAnz(alt)) ? alt : lEin(eingabe);
 
 const METRICS = {
   gewicht:    { label:'Gewicht',   unit:wU,        color:C.accent  },
   sport:      { label:'Sport',     unit:'min',     color:C.sport   },
   stimmung:   { label:'Stimmung',  unit:'/10',     color:C.mood    },
-  ernaehrung: { label:'Ernährung', unit:'ml',      color:C.water   },
+  ernaehrung: { label:'Ernährung', unit:vU,        color:C.water   },
   schlaf:     { label:'Schlaf',    unit:'Std',     color:C.sleep   },
   schritte:   { label:'Schritte',  unit:'Schr.',   color:C.steps   },
   herz:       { label:'Herzfrequenz', unit:'bpm',  color:C.heart   },
@@ -234,14 +241,20 @@ const appleZeit = s => (s||'').replace(/^(\S+) (\S+) ([+-]\d\d)(\d\d)$/,'$1T$2$3
 // Große Apple-Exporte (200 MB und mehr) nie ganz in den Speicher laden: stückweise lesen und
 // nur die Zeilen behalten, die parseApple auswertet. Ergebnis ist ein kleines XML.
 const APPLE_TYPEN = /\stype="HK(?:QuantityTypeIdentifier(?:BodyMass|BodyFatPercentage|StepCount|BasalBodyTemperature)|CategoryTypeIdentifier(?:SleepAnalysis|MenstrualFlow|OvulationTestResult|CervicalMucusQuality|IntermenstrualBleeding))"/;
-const APPLE_FELDER = /\s(?:type|sourceName|unit|value|startDate|endDate|workoutActivityType|duration|totalEnergyBurned)="[^"]*"/g;
+const APPLE_FELDER = /\s(?:type|sourceName|unit|value|startDate|endDate|workoutActivityType|duration|totalEnergyBurned|totalEnergyBurnedUnit|sum)="[^"]*"/g;
 function appleSammler() {
   const dec = new TextDecoder(), teile = [];
-  let rest = '', kopf = false;
+  let rest = '', kopf = false, training = -1; // Stelle des letzten Trainings in teile
   const lies = s => {
     kopf = kopf || s.includes('<HealthData');
-    for (const [,name,attr] of s.matchAll(/<(Record|Workout)(\s[^>"]*(?:"[^"]*"[^>"]*)*)>/g))
-      if (name==='Workout' || APPLE_TYPEN.test(attr)) teile.push(`<${name}${(attr.match(APPLE_FELDER)||[]).join('')}/>`);
+    for (const [,name,attr] of s.matchAll(/<(Record|WorkoutStatistics|Workout)(\s[^>"]*(?:"[^"]*"[^>"]*)*)>/g)) {
+      const tag = `<${name}${(attr.match(APPLE_FELDER)||[]).join('')}/>`;
+      if (name==='Workout') training = teile.push(tag)-1;
+      // Neuere Exporte nennen die Kalorien erst in einem Kind-Element des Trainings
+      else if (name==='WorkoutStatistics') { if (training>=0 && /ActiveEnergyBurned"/.test(attr))
+        teile[training] = teile[training].replace(/\/>$|<\/Workout>$/, m => m==='/>' ? '>' : '') + tag + '</Workout>'; }
+      else if (APPLE_TYPEN.test(attr)) teile.push(tag);
+    }
   };
   return {
     stueck(bytes) {
@@ -1100,7 +1113,7 @@ const CORR_FACTORS = {
   protein:      { label:'Eiweiß',           unit:'g',    color:'#9A8462', group:'ernährung'},
   carbs:        { label:'Kohlenhydrate',    unit:'g',    color:'#B4ACA0', group:'ernährung'},
   fat:          { label:'Fett',             unit:'g',    color:'#A09080', group:'ernährung'},
-  water:        { label:'Wasser',           unit:'ml',   color:'#B4ACA0', group:'ernährung'},
+  water:        { label:'Wasser',           unit:vU,     color:'#B4ACA0', group:'ernährung'},
   steps:        { label:'Schritte',         unit:'',     color:'#7A9080', group:'aktivität'},
   heartRate:    { label:'Herzfrequenz',     unit:'bpm',  color:'#D07878', group:'vitalwerte'},
   weight:       { label:'Gewicht',          unit:wU,     color:'#C8B89A', group:'körper'  },
@@ -1497,7 +1510,7 @@ function generateInsightText(corr) {
 
   const avg = g => fmtDE(g.reduce((s,p)=>s+p.y,0) / g.length);
   const up = r > 0;
-  const med = fmtDE(median, ['steps','sportMinutes','calories','water'].includes(factor) ? 0 : 1);
+  const med = fmtDE(factor==='water' ? vAnz(median) : median, ['steps','sportMinutes','calories','water'].includes(factor) ? 0 : 1);
   const over  = strictHigh ? 'mehr als' : 'mindestens';
   const under = strictHigh ? 'höchstens' : 'weniger als';
 
@@ -1507,7 +1520,7 @@ function generateInsightText(corr) {
     sportMinutes: { head:'Längerer Sport',   hi:`${over} ${med} min Sport`,   lo:`${under} ${med} min Sport` },
     steps:        { head:'Mehr Schritte',    hi:`${over} ${med} Schritten`,   lo:`${under} ${med} Schritten` },
     calories:     { head:'Mehr gegessen',    hi:`${over} ${med} kcal gegessen`, lo:`${under} ${med} kcal gegessen` },
-    water:        { head:'Mehr getrunken',   hi:`${over} ${med} ml getrunken`,  lo:`${under} ${med} ml getrunken` },
+    water:        { head:'Mehr getrunken',   hi:`${over} ${med} ${vU} getrunken`,  lo:`${under} ${med} ${vU} getrunken` },
   }[factor];
   const T = {
     mood:   up ? 'besserer Stimmung' : 'schlechterer Stimmung',
@@ -1843,7 +1856,7 @@ const TIPS_DB = [
     body:'Die Deutsche Gesellschaft für Ernährung nennt für Erwachsene rund 1,5 Liter Flüssigkeit pro Tag als Richtwert. Bei Hitze oder Sport braucht man mehr.', src:'https://www.verbraucherzentrale.de/node/24202' },
   { id:'er_02', category:'ernaehrung', priority:1, icon:'🧮',
     title:'Unvollständige Tage zählen nicht',
-    body:'Tage mit unter 800 kcal oder unter 500 ml Wasser gelten als unvollständig und fließen nicht in die Insights ein. Trag also lieber alles ein oder gar nichts.' },
+    body:`Tage mit unter 800 kcal oder unter ${IMP?'17 fl oz':'500 ml'} Wasser gelten als unvollständig und fließen nicht in die Insights ein. Trag also lieber alles ein oder gar nichts.` },
   { id:'er_03', category:'ernaehrung', priority:2, icon:'🥤',
     title:'Getränke mitzählen',
     body:'Auch Säfte, Latte oder Alkohol liefern Kalorien. Trag sie ein, sonst fehlt dir ein Teil.' },
@@ -2242,7 +2255,9 @@ function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, o
   const [w,setW]=useState(initialData?String(wAnz(initialData.weight)):''); const [fat,setFat]=useState(initialData&&initialData.fat!=null?String(initialData.fat):''); const [note,setN]=useState(initialData?initialData.note||'':'');
   const [date,setDate]=useNewDate();
   const tip = useTip('gewicht', dismissed);
-  const b  = w ? calcBMI(wEin(w),settings.height) : null;
+  const kg = w ? wBleibt(w, initialData?.weight) : null;
+  // Ohne Körpergröße bleibt ein vorhandener BMI stehen, solange das Gewicht gleich ist
+  const b  = w ? calcBMI(kg,settings.height) ?? (kg===initialData?.weight ? initialData.bmi ?? null : null) : null;
   const bl = b ? (b<18.5?'Untergewicht':b<25?'Normalgewicht':b<30?'Übergewicht':'Adipositas') : '';
   return <>
     <TipBanner tip={tip} dismissed={dismissed} onDismiss={onDismiss}/>
@@ -2260,7 +2275,7 @@ function GewichtForm({ add, settings, initialData, onSave, onClose, dismissed, o
     <div style={{fontSize:11,color:C.muted,marginBottom:14}}>{settings.height ? `Körpergröße: ${lAnz(settings.height)} ${lU}` : 'Für den BMI: Körpergröße im Profil eintragen (oben rechts).'}</div>
     {onClose&&<button style={{...ST.outbtn(C.muted),marginBottom:8}} onClick={onClose}>Abbrechen</button>}
     {meldung}
-    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; if(!ok([[`Gewicht (${wU})`,w,wAnz(20),wAnz(400)],['Körperfett (%)',fat,2,75]]))return; const d={weight:wEin(w),fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
+    <button style={ST.btn(C.accent)} onClick={()=>{ if(!w)return; if(!ok([[`Gewicht (${wU})`,w,wAnz(20),wAnz(400)],['Körperfett (%)',fat,2,75]]))return; const d={weight:kg,fat:fat?+fat:null,bmi:b,note}; if(onSave){onSave(d);}else{add('gewicht',d,date);onSaved?.('Gewicht',C.accent);} }}>Speichern</button>
   </>;
 }
 
@@ -2670,7 +2685,8 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries, dismissed,
   };
 
   // Wasser-Tab
-  const [water, setW]     = useState(initialData?.water ?? 0);
+  const [water, setW]     = useState(initialData?.water ?? 0); // ml
+  const [wasserText, setWasserText] = useState(initialData?.water ? String(vAnz(initialData.water)) : '');
   const [mealQ, setMQ]    = useState(initialData?.mealQ ?? 3);
   const [cal,   setCal]   = useState(initialData?.calories != null ? String(initialData.calories) : '');
   const [note,  setNote]  = useState(initialData?.note || '');
@@ -2865,7 +2881,7 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries, dismissed,
     }
   };
   const saveWasser = () => {
-    if (!ok([['Kalorien',cal,0,10000],['Wasser (ml)',water,0,10000]])) return;
+    if (!ok([['Kalorien',cal,0,10000],[`Wasser (${vU})`,vAnz(water),0,vAnz(10000)]])) return;
     const d = { mealTag, water, mealQ, calories:cal?+cal:null, note, productName:null, brand:'' };
     onSave ? onSave(d) : add('ernaehrung', d, date);
   };
@@ -3451,17 +3467,17 @@ function ErnaehrungForm({ add, initialData, onSave, onClose, entries, dismissed,
 
     {/* ══════════════════════════ WASSER ═══════════════════════════════════ */}
     {tab==='wasser'&&<>
-      <label style={ST.lbl}>Wasser (ml)</label>
-      <input style={ST.inp} type="number" inputMode="numeric" placeholder="0"
-        value={water===0?'':water} onChange={e=>setW(Math.max(0,+e.target.value||0))}/>
+      <label style={ST.lbl}>Wasser ({vU})</label>
+      <input style={ST.inp} type="number" inputMode="decimal" placeholder="0"
+        value={wasserText} onChange={e=>{ setWasserText(e.target.value); setW(Math.max(0,vEin(e.target.value)||0)); }}/>
       <div style={{display:'flex',gap:6,marginBottom:14,flexWrap:'wrap'}}>
-        {[150,200,250,330,500,750,1000].map(ml=>(
-          <button key={ml} onClick={()=>setW(ml)}
+        {(IMP?[8,12,16,20,24,32]:[150,200,250,330,500,750,1000]).map(menge=>{ const an=water===vEin(menge); return (
+          <button key={menge} onClick={()=>{ setW(vEin(menge)); setWasserText(String(menge)); }}
             style={{padding:'5px 10px',borderRadius:6,fontSize:12,cursor:'pointer',
-              border:`1px solid ${water===ml?C.water:C.border}`,
-              background:water===ml?`${C.water}18`:'transparent',
-              color:water===ml?C.water:C.muted}}>{ml}</button>
-        ))}
+              border:`1px solid ${an?C.water:C.border}`,
+              background:an?`${C.water}18`:'transparent',
+              color:an?C.water:C.muted}}>{menge}</button>
+        ); })}
       </div>
       <label style={ST.lbl}>Ernährungsqualität — {mealQ}/5</label>
       <input type="range" min="1" max="5" value={mealQ}
@@ -3683,7 +3699,7 @@ function KoerpermassForm({ add, initialData, onSave, onClose, onSaved, dismissed
     <button style={ST.btn(C.mass,'#EAE0D0')} onClick={()=>{
       if(!taille&&!hufte&&!brust&&!arm)return;
       if(!ok([[`Taille (${lU})`,taille,lAnz(30),lAnz(300)],[`Hüfte (${lU})`,hufte,lAnz(30),lAnz(300)],[`Brust (${lU})`,brust,lAnz(30),lAnz(300)],[`Arm (${lU})`,arm,lAnz(10),lAnz(100)]]))return;
-      const d={taille:taille?lEin(taille):null,hufte:hufte?lEin(hufte):null,brust:brust?lEin(brust):null,arm:arm?lEin(arm):null,whr,note};
+      const d={taille:taille?lBleibt(taille,initialData?.taille):null,hufte:hufte?lBleibt(hufte,initialData?.hufte):null,brust:brust?lBleibt(brust,initialData?.brust):null,arm:arm?lBleibt(arm,initialData?.arm):null,whr,note};
       if(onSave){onSave(d);}else{add('koerpermass',d,date);onSaved?.('Körpermaße',C.mass);}
     }}>Speichern</button>
   </>;
@@ -4156,7 +4172,7 @@ function preview(e) {
   if(e.type==='gewicht')    return `${zahl(wAnz(d.weight))} ${wU}${d.bmi?`  ·  BMI ${zahl(d.bmi)}`:''}`;
   if(e.type==='sport')      return `${d.sportType}  ·  ${d.duration} min`;
   if(e.type==='stimmung')   return `Stimmung ${d.mood}/10  ·  Energie ${d.energy}/10`;
-  if(e.type==='ernaehrung') { const tag=d.mealTag?d.mealTag+' · ':''; if(d.productName) return `${tag}${d.productName}${d.portionLabel?' · '+d.portionLabel:d.calories?' · '+d.calories+' kcal':''}`; return d.water ? `${tag}${d.water} ml Wasser` : `${tag}${d.calories?d.calories+' kcal':'Eintrag ohne Angabe'}`; }
+  if(e.type==='ernaehrung') { const tag=d.mealTag?d.mealTag+' · ':''; if(d.productName) return `${tag}${d.productName}${d.portionLabel?' · '+d.portionLabel:d.calories?' · '+d.calories+' kcal':''}`; return d.water ? `${tag}${vAnz(d.water)} ${vU} Wasser` : `${tag}${d.calories?d.calories+' kcal':'Eintrag ohne Angabe'}`; }
   if(e.type==='herz')        return `${d.bpm} bpm${d.context?' · '+d.context:''}  ·  ${d.category||''}`;
   if(e.type==='blutdruck')   return `${d.sys}/${d.dia} mmHg${d.pulse?' · '+d.pulse+' bpm':''}  ·  ${d.classification||''}`;
   if(e.type==='koerpermass') { const parts=[]; if(d.taille)parts.push('Taille '+lAnz(d.taille)+lU); if(d.hufte)parts.push('Hüfte '+lAnz(d.hufte)+lU); if(d.whr)parts.push('WHR '+d.whr); return parts.join('  ·  ')||'Maße eingetragen'; }
@@ -4186,15 +4202,18 @@ function HealthImport({ onImport, settings }) {
   const detectFormat = (zipFiles, rawText) => {
     const names = Object.keys(zipFiles||{}).map(n=>n.toLowerCase());
     if (names.some(n=>n.includes('export.xml'))) return 'apple';
-    if (names.some(n=>n.includes('workout-') || n.includes('sleep-') || n.includes('body_weight'))) return 'fitbit';
+    if (names.some(n=>n.includes('workout-') || n.includes('sleep-') || n.includes('body_weight') || /(^|\/)(steps|weight|exercise)-[\d-]+\.json$/.test(n))) return 'fitbit';
     if (names.some(n=>n.includes('com.samsung.shealth'))) return 'samsung';
     if (names.some(n=>n.includes('activities') && n.endsWith('.json'))) return 'garmin';
-    if (names.some(n=>n.includes('daily_activity_metrics'))) return 'google';
+    if (names.some(n=>n.includes('daily_activity_metrics') || n.includes('daily activity metrics'))) return 'google';
     if (rawText) {
       if (rawText.includes('<HealthData') || rawText.includes('HKQuantityTypeIdentifier')) return 'apple';
       try { const j=JSON.parse(rawText); if (j.entries) return 'vitora'; if (j.bucket||j.session) return 'google'; } catch{}
       if (rawText.trim().startsWith('{')) { try { const j=JSON.parse(rawText); if (j.date&&j.weight) return 'fitbit-weight'; } catch{} }
       if (rawText.includes('Date,Calories') || rawText.includes('Food Name,Calories')) return 'mfp';
+      // MyFitnessPal nennt Mahlzeit und Kalorien, z. B. „Date,Meal,Calories“
+      { const k=(rawText.replace(/^\uFEFF/,'').split(/\r?\n/)[0]||'').toLowerCase();
+        if (/(^|[;,"])\s*date\s*([;,"]|$)/.test(k) && /(^|[;,"])\s*meal\s*([;,"]|$)/.test(k) && k.includes('calories')) return 'mfp'; }
       if (rawText.includes('Date,Steps') || rawText.includes('date,steps')) return 'csv-steps';
       { const k=(rawText.replace(/^\uFEFF/,'').split(/\r?\n/)[0]||'').toLowerCase();
         if (/(^|[;,"])\s*(datum|date)\s*([;,"]|$)/.test(k) && /(schritte|steps|gewicht|weight)/.test(k)) return 'csv'; }
@@ -4237,10 +4256,14 @@ function HealthImport({ onImport, settings }) {
         const dur=parseFloat(w.getAttribute('duration'));
         if(!date||isNaN(dur)||dur<1) return;
         const actType=w.getAttribute('workoutActivityType');
-        const cal=w.getAttribute('totalEnergyBurned');
+        // Kalorien: früher als Attribut, heute in WorkoutStatistics (bei Mehrsport zählt die Summe = größter Wert)
+        const kcalAus=(wert,einheit)=>{ const n=parseFloat(wert); return n>0 ? Math.round(einheit==='kJ'?n/4.184:n) : 0; };
+        const kcal=kcalAus(w.getAttribute('totalEnergyBurned'),w.getAttribute('totalEnergyBurnedUnit'))
+          || Math.max(0,...[...w.querySelectorAll('WorkoutStatistics[type="HKQuantityTypeIdentifierActiveEnergyBurned"]')]
+               .map(x=>kcalAus(x.getAttribute('sum'),x.getAttribute('unit'))));
         entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',
           data:{sportType:ACTIVITY_MAP[actType]||'Sonstiges',duration:Math.round(dur),
-                intensity:3,calories:cal?Math.round(parseFloat(cal)):null,note:'Apple Health'}});
+                intensity:3,calories:kcal||null,note:'Apple Health'}});
         sp++;
       } catch(e){ errors.push('Sport-Eintrag: '+e.message); }
     });
@@ -4345,8 +4368,18 @@ function HealthImport({ onImport, settings }) {
     const tryParse = s => { try{return JSON.parse(s);}catch{return null;} };
     Object.entries(zipFiles).forEach(([name,content])=>{
       const ln = name.toLowerCase();
+      // Takeout: „Daily activity metrics.csv“ mit einer Zeile je Tag (die Tagesdateien haben keine Datumsspalte)
+      if(ln.endsWith('.csv') && ln.includes('daily activity metrics')) {
+        csvZeilen(content).forEach(r=>{
+          const date=/^\d{4}-\d{2}-\d{2}$/.test(r.date||'') ? r.date : null; if(!date) return;
+          const ts=new Date(date+'T12:00:00').getTime();
+          const steps=Math.round(csvZahl(r['step count'],true)), kg=csvZahl(r['average weight']);
+          if(steps>0){entries.push({id:uid(),date,ts,type:'schritte',data:{steps,note:'Google Fit'}});sc++;}
+          if(kg>0){entries.push({id:uid(),date,ts,type:'gewicht',data:{weight:+kg.toFixed(1),fat:null,bmi:calcBMI(kg,settings.height),note:'Google Fit'}});gw++;}
+        });
+      }
       // Gewicht / BMI
-      if(ln.includes('body weight') || ln.includes('weight.json') || ln.includes('bmi.json')) {
+      else if(ln.includes('body weight') || ln.includes('weight.json') || ln.includes('bmi.json')) {
         const d=tryParse(content); if(!d||!d.Data) return;
         d.Data.forEach(r=>{ try{
           const date=isoLocal(new Date(parseInt(r['Start time']||r.startTime)));
@@ -4391,11 +4424,24 @@ function HealthImport({ onImport, settings }) {
   const parseSamsung = (zipFiles, entries, errors) => {
     let gw=0,sp=0,sl=0,sc=0;
     const parseCSV = (text) => {
-      const lines = text.split('\n').filter(l=>l.trim()&&!l.startsWith('#'));
+      const lines = text.replace(/^\uFEFF/,'').split('\n').filter(l=>l.trim()&&!l.startsWith('#'));
+      // Echte Exporte: erste Zeile nennt nur die Tabelle, Spalten heißen „com.samsung.health.exercise.duration“
+      if(lines.length>1 && /^com\.samsung\./.test(lines[0]) && lines[0].split(',').filter(x=>x.trim()).length<=4) lines.shift();
       if(lines.length<2) return [];
-      const hdr = lines[0].split(',').map(h=>h.trim().replace(/"/g,''));
+      const hdr = lines[0].split(',').map(h=>h.trim().replace(/"/g,'').replace(/^com\.samsung\.s?health\.[a-z_]+\./,''));
       return lines.slice(1).map(l=>{ const v=l.split(','); const o={}; hdr.forEach((h,i)=>o[h]=v[i]?.trim().replace(/"/g,'')||''); return o; });
     };
+    // Zeitpunkt als Text (UTC mit time_offset „UTC+0100“) oder in Millisekunden → lokales Datum
+    const tagVon = (v,versatz) => {
+      const t=String(v||'');
+      if(/^\d{12,}$/.test(t)) return isoLocal(new Date(+t));
+      const o=String(versatz||'').match(/UTC([+-])(\d\d)(\d\d)/);
+      if(!o||!/^\d{4}-\d\d-\d\d \d\d:\d\d/.test(t)) return t.slice(0,10);
+      const d=new Date(t.slice(0,16).replace(' ','T')+':00Z');
+      d.setUTCMinutes(d.getUTCMinutes()+(o[1]==='-'?-1:1)*(+o[2]*60 + +o[3]));
+      return d.toISOString().slice(0,10);
+    };
+    const schrittTage = {}, schrittSumme = {};
     Object.entries(zipFiles).forEach(([name,content])=>{
       const ln=name.toLowerCase();
       try {
@@ -4405,27 +4451,34 @@ function HealthImport({ onImport, settings }) {
             const kg=parseFloat(r.weight||0);
             if(date&&kg>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:+(kg.toFixed(1)),fat:r.body_fat?+parseFloat(r.body_fat).toFixed(1):null,bmi:calcBMI(kg,settings.height),note:'Samsung Health'}});gw++;}
           });
-        } else if(ln.includes('exercise')||ln.includes('activity')){
+        } else if((ln.includes('exercise')||ln.includes('activity'))&&!ln.includes('day_summary')){
           parseCSV(content).forEach(r=>{
-            const date=(r.start_time||'').slice(0,10);
-            const dur=Math.round(parseFloat(r.duration||0)/60000)||parseInt(r.active_time||0);
-            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:'Sonstiges',duration:dur,intensity:3,calories:r.calorie?Math.round(parseFloat(r.calorie)):null,note:'Samsung Health'}});sp++;}
+            const date=tagVon(r.start_time,r.time_offset);
+            const dur=Math.round(parseFloat(r.duration||0)/60000)||(ln.includes('exercise')?parseInt(r.active_time||0):0);
+            if(date&&dur>0&&dur<=1440){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:'Sonstiges',duration:dur,intensity:3,calories:r.calorie?Math.round(parseFloat(r.calorie)):null,note:'Samsung Health'}});sp++;}
           });
-        } else if(ln.includes('sleep')){
+        } else if(ln.includes('sleep')&&!/stage|snor|combined|coaching|sleep_data/.test(ln)){
           parseCSV(content).forEach(r=>{
-            const date=(r.start_time||'').slice(0,10);
-            const dur=(parseFloat(r.total_sleep_time||r.duration||0)/3600000)||parseFloat(r.sleep_duration||0)/60;
-            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',data:{hours:+(dur.toFixed(1)),quality:3,note:'Samsung Health'}});sl++;}
+            // Die Nacht zählt zum Aufwachtag
+            const date=tagVon(r.end_time||r.start_time,r.time_offset);
+            const zeit=t=>new Date(String(t||'').replace(' ','T')).getTime();
+            const dur=(parseFloat(r.total_sleep_time||r.duration||0)/3600000)||parseFloat(r.sleep_duration||0)/60||(zeit(r.end_time)-zeit(r.start_time))/3600000;
+            if(date&&dur>0&&dur<=24){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schlaf',data:{hours:+(dur.toFixed(1)),quality:3,note:'Samsung Health'}});sl++;}
           });
-        } else if(ln.includes('step')){
+        } else if(ln.includes('step')||ln.includes('pedometer')||ln.includes('activity.day_summary')){
+          // Tagesübersichten nennen den ganzen Tag (größter Wert) und gelten vor addierten Einzelmessungen
+          const tageswerte=/day_summary|daily_trend/.test(ln), datei={};
           parseCSV(content).forEach(r=>{
-            const date=(r.day_time||r.start_time||'').slice(0,10);
+            const date=tagVon(r.day_time||r.start_time, r.day_time?'':r.time_offset);
             const steps=parseInt(r.count||r.step_count||0);
-            if(date&&steps>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps,note:'Samsung Health'}});sc++;}
+            if(date&&steps>0) datei[date]=tageswerte ? Math.max(datei[date]||0,steps) : (datei[date]||0)+steps;
           });
+          const ziel=tageswerte?schrittTage:schrittSumme;
+          Object.entries(datei).forEach(([date,n])=>{ ziel[date]=Math.max(ziel[date]||0,n); });
         }
       } catch(e){errors.push('Samsung '+name+': '+e.message);}
     });
+    Object.entries({...schrittSumme,...schrittTage}).forEach(([date,steps])=>{entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps,note:'Samsung Health'}});sc++;});
     return {source:'Samsung Health',gw,sp,sl,sc};
   };
 
@@ -4434,6 +4487,12 @@ function HealthImport({ onImport, settings }) {
     let gw=0,sp=0,sl=0,sc=0;
     const tryParse=s=>{try{return JSON.parse(s);}catch{return null;}};
     const allFiles = zipFiles ? Object.entries(zipFiles) : [['_raw',rawText||'']];
+    // Takeout schreibt das Datum als MM/TT/JJ, Schritte je Minute und Gewicht in Pfund
+    const tagVon = v => { const t=String(v||''); if(/^\d{4}-\d\d-\d\d/.test(t)) return t.slice(0,10);
+      const m=t.match(/^(\d\d)\/(\d\d)\/(\d\d)(?!\d)/); return m?`20${m[3]}-${m[1]}-${m[2]}`:''; };
+    const FB_SPORT = {Run:'Laufen',Treadmill:'Laufen',Walk:'Wandern',Hike:'Wandern',Bike:'Radfahren','Outdoor Bike':'Radfahren',
+      Swim:'Schwimmen',Swimming:'Schwimmen',Yoga:'Yoga',Weights:'Gym','Weight Training':'Gym',HIIT:'HIIT','Interval Workout':'HIIT'};
+    const gewichtTage = {}, schrittTage = {};
     allFiles.forEach(([name,content])=>{
       const ln=name.toLowerCase();
       try{
@@ -4441,9 +4500,15 @@ function HealthImport({ onImport, settings }) {
         if(ln.includes('weight')){
           const d=tryParse(content); if(!Array.isArray(d)) return;
           d.forEach(r=>{
-            const date=(r.date||r.logId||'').toString().slice(0,10);
-            const kg=parseFloat(r.weight||0);
-            if(date.match(/\d{4}-\d{2}-\d{2}/)&&kg>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:+(kg.toFixed(1)),fat:r.fat?+parseFloat(r.fat).toFixed(1):null,bmi:calcBMI(kg,settings.height),note:'Fitbit'}});gw++;}
+            const date=tagVon(r.date||r.logId);
+            let kg=parseFloat(r.weight||0);
+            if(!date||!(kg>0)) return;
+            let pfund=/^\d\d\//.test(r.date||'');
+            // Mit BMI und Körpergröße lässt sich die Einheit nachprüfen
+            const bmi=parseFloat(r.bmi), h=(settings.height||0)/100;
+            if(pfund&&bmi>0&&h>0) pfund=Math.abs(kg/LB_PRO_KG/(h*h)-bmi) < Math.abs(kg/(h*h)-bmi);
+            if(pfund) kg=+(kg/LB_PRO_KG).toFixed(2); else kg=+kg.toFixed(1);
+            gewichtTage[date]={kg,fat:r.fat?+parseFloat(r.fat).toFixed(1):null};
           });
         }
         // Schlaf
@@ -4459,22 +4524,25 @@ function HealthImport({ onImport, settings }) {
         else if(ln.includes('exercise')||ln.includes('activities-exercise')){
           const d=tryParse(content); if(!Array.isArray(d)) return;
           d.forEach(r=>{
-            const date=(r.startTime||r.originalStartTime||'').slice(0,10);
+            const date=tagVon(r.startTime||r.originalStartTime);
             const dur=parseInt(r.activeDuration||r.duration||0)/60000||parseInt(r.activeDuration||0);
-            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:r.activityName||'Sonstiges',duration:Math.round(dur),intensity:3,calories:r.calories?parseInt(r.calories):null,note:'Fitbit'}});sp++;}
+            if(date&&dur>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'sport',data:{sportType:FB_SPORT[r.activityName]||'Sonstiges',duration:Math.round(dur),intensity:3,calories:r.calories?parseInt(r.calories):null,note:'Fitbit'}});sp++;}
           });
         }
         // Schritte
         else if(ln.includes('steps')||(ln.includes('activities-')&&ln.includes('steps'))){
           const d=tryParse(content); if(!Array.isArray(d)) return;
           d.forEach(r=>{
-            const date=(r.dateTime||r.date||'').slice(0,10);
+            const date=tagVon(r.dateTime||r.date);
             const steps=parseInt(r.value||r.steps||0);
-            if(date&&steps>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps,note:'Fitbit'}});sc++;}
+            if(date&&steps>0) schrittTage[date]=(schrittTage[date]||0)+steps;
           });
         }
       }catch(e){errors.push('Fitbit '+name+': '+e.message);}
     });
+    const neu=(date,type,data)=>entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type,data});
+    Object.entries(gewichtTage).forEach(([date,x])=>{ neu(date,'gewicht',{weight:x.kg,fat:x.fat,bmi:calcBMI(x.kg,settings.height),note:'Fitbit'}); gw++; });
+    Object.entries(schrittTage).forEach(([date,steps])=>{ neu(date,'schritte',{steps,note:'Fitbit'}); sc++; });
     return {source:'Fitbit',gw,sp,sl,sc};
   };
 
@@ -4715,7 +4783,7 @@ function HealthImport({ onImport, settings }) {
         if(!date) return;
         const schritte=row.steps||row.schritte, gew=csvZahl(row[gewName]);
         if(schritte){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'schritte',data:{steps:Math.round(csvZahl(schritte, true)),note:'CSV Import'}});count++;}
-        if(gew>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:pfund?+(gew/LB_PRO_KG).toFixed(2):+gew.toFixed(1),fat:null,bmi:null,note:'CSV Import'}});count++;}
+        if(gew>0){entries.push({id:uid(),date,ts:new Date(date+'T12:00:00').getTime(),type:'gewicht',data:{weight:pfund?+(gew/LB_PRO_KG).toFixed(2):+gew.toFixed(1),fat:null,bmi:calcBMI(pfund?gew/LB_PRO_KG:gew,settings.height),note:'CSV Import'}});count++;}
       }catch(e){errors.push('CSV: '+e.message);}
     });
     if(!count&&folge!=='unklar') errors.push('CSV: Keine Zeilen mit Schritten oder Gewicht erkannt. Erwartet: Spalten Datum und Schritte oder Gewicht.');
@@ -4757,7 +4825,8 @@ function HealthImport({ onImport, settings }) {
       } else if(zip){
         zipFiles={};
         for(const [name,entry] of Object.entries(zip.files)){
-          if(!entry.dir) {
+          // Große Messreihen (Puls, Kalorien, Strecke je Minute) und Nicht-Textdateien werden nicht gebraucht
+          if(!entry.dir && /\.(csv|json|xml|txt)$/i.test(name) && !/(^|\/)(heart_rate|calories|distance|altitude|sedentary_minutes|lightly_active_minutes|moderately_active_minutes|very_active_minutes|time_in_heart_rate_zones)-/i.test(name)) {
             try{zipFiles[name]=await entry.async('string');}
             catch{errors.push('Konnte nicht lesen: '+name);}
           }
@@ -4853,13 +4922,13 @@ function HealthImport({ onImport, settings }) {
     auto:'Format wird automatisch erkannt',
     apple:'Health App → Profil-Bild → Alle Gesundheitsdaten exportieren → ZIP auswählen',
     google:'Google Takeout → Fit → ZIP auswählen',
-    samsung:'Samsung Health App → Profil → Daten herunterladen → ZIP auswählen',
-    fitbit:'Fitbit → Einstellungen → Daten exportieren → ZIP oder einzelne JSON',
+    samsung:'Samsung Health → Einstellungen → Persönliche Daten herunterladen → Ordner als ZIP packen und auswählen',
+    fitbit:'Google Takeout → Fitbit → ZIP auswählen',
     mfp:'MyFitnessPal → Daten exportieren → diary.csv auswählen',
     json:'Vohla → Daten → JSON Backup → Datei auswählen',
     csv:'CSV mit Spalten Datum und Schritte oder Gewicht (Komma oder Semikolon, auch 01.12.2026)',
-    flo:'Flo → Profil → Kontoeinstellungen → Daten exportieren → CSV auswählen',
-    clue:'Clue → Einstellungen → Daten exportieren → CSV-Datei auswählen',
+    flo:'CSV mit Datum und Menstruation. Der eigene Flo-Export (JSON) wird noch nicht gelesen.',
+    clue:'CSV mit Datum und Blutung. Der eigene Clue-Export (JSON) wird noch nicht gelesen.',
   };
 
   const ACCEPT={auto:'.zip,.xml,.json,.csv',apple:'.zip,.xml',google:'.zip,.json',
@@ -5374,7 +5443,7 @@ function KalorienRechner({ settings, onSave, lastWeight, onUpdateSettings }) {
                 <div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${C.border}33`,
                   display:'flex',justifyContent:'space-between',alignItems:'center'}}>
                   <span style={{fontSize:10,color:C.water}}>💧 Wasserempfehlung</span>
-                  <span style={{fontSize:11,fontWeight:600,color:C.water}}>{final.water} ml/Tag</span>
+                  <span style={{fontSize:11,fontWeight:600,color:C.water}}>{vAnz(final.water)} {vU}/Tag</span>
                 </div>
               </div>
 
@@ -5709,7 +5778,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         const kcal = s.kalorienZiel||2000;
         const p = s.proteinZiel>0 ? ` · ${s.proteinZiel}g P` : '';
         const w = s.wasserZiel||2000;
-        return `${kcal} kcal${p} · ${w} ml`;
+        return `${kcal} kcal${p} · ${vAnz(w)} ${vU}`;
       },
       viewRows: s => {
         // Auto-berechnet falls Körperdaten vorhanden
@@ -5727,7 +5796,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         const fi= fmt(s.ballaststoffeZiel, autoM?.fiber, 'g');
         return [
           { label:'Kalorien',      value: `${s.kalorienZiel||2000}`, unit:'kcal/Tag' },
-          { label:'Wasser',        value: `${s.wasserZiel||2000}`,   unit:'ml/Tag' },
+          { label:'Wasser',        value: `${vAnz(s.wasserZiel||2000)}`, unit:`${vU}/Tag` },
           { label:'Eiweiß',        value: p.value,  unit: p.unit  },
           { label:'Kohlenhydrate', value: c.value,  unit: c.unit  },
           { label:'Fett',          value: f.value,  unit: f.unit  },
@@ -5736,7 +5805,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
       },
       editFields: [
         { key:'kalorienZiel',        label:'Kalorien (kcal/Tag)',    type:'number', mode:'numeric', placeholder:'2000' },
-        { key:'wasserZiel',          label:'Wasser (ml/Tag)',        type:'number', mode:'numeric', placeholder:'2000' },
+        { key:'wasserZiel',          label:`Wasser (${vU}/Tag)`, type:'number', mode:'decimal', placeholder:String(vAnz(2000)), conv:'v' },
         { key:'proteinZiel',         label:'Eiweiß (g)',             type:'number', mode:'numeric', placeholder:'kein Ziel' },
         { key:'kohlenhydrateZiel',   label:'Kohlenhydrate (g)',      type:'number', mode:'numeric', placeholder:'kein Ziel' },
         { key:'fettZiel',            label:'Fett (g)',               type:'number', mode:'numeric', placeholder:'kein Ziel' },
@@ -5800,7 +5869,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.18' },
+        { label:'Version',          value: 'v9.24' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -5960,7 +6029,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
 
     // Gewicht und Größe in lb und Zoll: Eingabe in der Anzeigeeinheit, gespeichert wird kg und cm
     if (IMP && field.conv) {
-      const umr = field.conv==='w' ? [wAnz,wEin] : [lAnz,lEin];
+      const umr = field.conv==='w' ? [wAnz,wEin] : field.conv==='v' ? [vAnz,vEin] : [lAnz,lEin];
       const roh = draft['_'+field.key] != null ? draft['_'+field.key] : (settings[field.key]!=null ? String(umr[0](settings[field.key])) : '');
       return (
         <div key={field.key} style={{marginBottom:14}}>
@@ -6591,8 +6660,17 @@ function App() {
   },[]);
 
   const importHealth = useCallback((newEntries, backup)=>{
-    const added = mergeImport(entries, newEntries, !!backup);
-    setEntries(prev=>[...added,...prev].sort(byNewest));
+    // Trainings, die früher ohne Kalorien importiert wurden: Kalorien nachtragen statt doppelt anlegen
+    const nachtrag = new Map();
+    const offen = backup ? [] : entries.filter(e=>e.type==='sport'&&e.data.note==='Apple Health'&&e.data.calories==null);
+    const rest = !offen.length ? newEntries : newEntries.filter(n=>{
+      if (n.type!=='sport'||n.data.note!=='Apple Health'||n.data.calories==null) return true;
+      const alt = offen.find(e=>!nachtrag.has(e.id)&&e.date===n.date&&e.data.sportType===n.data.sportType&&e.data.duration===n.data.duration);
+      if (alt) nachtrag.set(alt.id, n.data.calories);
+      return !alt;
+    });
+    const added = mergeImport(entries, rest, !!backup);
+    setEntries(prev=>[...added,...prev.map(e=>nachtrag.has(e.id)?{...e,data:{...e.data,calories:nachtrag.get(e.id)}}:e)].sort(byNewest));
     if (backup) {
       if (backup.settings) setSettings(prev=>({...prev,...backup.settings}));
       const have = store.get('hl_rezepte')||[];
@@ -6601,8 +6679,9 @@ function App() {
       if (backup.dismissedTips.length)
         store.set('hl_dismissed_tips',[...new Set([...(store.get('hl_dismissed_tips')||[]),...backup.dismissedTips])]);
     }
-    const skipped = newEntries.length-added.length;
-    setImportInfo(`${anzEintraege(added.length)} importiert, ${skipped} schon vorhanden übersprungen.`);
+    const skipped = rest.length-added.length;
+    const info = `${anzEintraege(added.length)} importiert, ${skipped} schon vorhanden übersprungen.`;
+    setImportInfo(nachtrag.size ? `${info} Trainingskalorien nachgetragen: ${nachtrag.size}.` : info);
     setTimeout(()=>setImportInfo(null),6000);
   },[entries]);
 
@@ -6839,7 +6918,7 @@ function App() {
     ].filter(m => m.goal && m.goal > 0);
 
     const weitereZiele = [
-      { label:'Wasser',       val:todayWtr,                goal:settings.wasserZiel||2000,     unit:'ml',   clr:C.water  },
+      { label:'Wasser',       val:vAnz(todayWtr),          goal:vAnz(settings.wasserZiel||2000), unit:vU,   clr:C.water  },
       { label:'Sport',        val:todayS,                  goal:settings.sportZiel,            unit:'min',  clr:C.sport  },
       { label:'Schritte',     val:todaySteps,              goal:settings.schritteZiel,         unit:'Schr.',clr:C.steps,
         fmt:v=>v>0?v.toLocaleString(LOC):null },
@@ -7095,7 +7174,7 @@ function App() {
           {/* ── Weitere Ziele ── */}
           {(()=>{
             const weitereZiele = [
-              {label:'Wasser',       val:todayWtr,               goal:settings.wasserZiel||2000, unit:'ml',   clr:C.water},
+              {label:'Wasser',       val:vAnz(todayWtr),         goal:vAnz(settings.wasserZiel||2000), unit:vU, clr:C.water},
               {label:'Sport',        val:todayS,                 goal:settings.sportZiel,        unit:'min',  clr:C.sport},
               {label:'Schritte',     val:todaySteps,             goal:settings.schritteZiel,     unit:'Schr.',clr:C.steps,
                 fmt:v=>v>0?v.toLocaleString(LOC):null},
@@ -7298,7 +7377,7 @@ function App() {
     const wAvg  = wAnz(avg(gwE.map(e=>e.data.weight)));
     const sSum  = spE.reduce((a,e)=>a+e.min,0);
     const mAvg  = avg(stE.map(e=>e.data.mood));
-    const wlAvg = avg(wtE.map(e=>e.ml));
+    const wlAvg = vAnz(avg(wtE.map(e=>e.ml)));
     const slAvg = avg(slE.map(e=>e.data.hours));
     const scAvg = scE.length?Math.round(scE.reduce((a,e)=>a+e.steps,0)/scE.length):null;
     const calAvg= calE.length?Math.round(calE.reduce((a,e)=>a+e.kcal,0)/calE.length):null;
@@ -7307,7 +7386,7 @@ function App() {
       { id:'gewicht',   title:`Gewichtsverlauf (${wU})`,        color:C.accent,  hasData:!!gwE.length },
       { id:'sport',     title:'Sportaktivität (Minuten)',    color:C.sport,   hasData:!!spE.length },
       { id:'stimmung',  title:'Stimmung, Energie & Stress',  color:C.mood,    hasData:!!stE.length },
-      { id:'wasser',    title:'Wasseraufnahme (ml / Tag)',   color:C.water,   hasData:!!wtE.length },
+      { id:'wasser',    title:`Wasseraufnahme (${vU} / Tag)`,   color:C.water,   hasData:!!wtE.length },
       { id:'schlaf',    title:'Schlafdauer (Stunden)',       color:C.sleep,   hasData:!!slE.length },
       { id:'schritte',  title:'Schritte pro Tag',            color:C.steps,   hasData:!!scE.length },
       { id:'kalorien',  title:'Kalorien (kcal)',             color:C.accent,  hasData:!!calE.length },
@@ -7380,10 +7459,10 @@ function App() {
         }
         case 'wasser': {
           const avV = wlAvg;
-          const ds = withAvg([{label:'Wasser (ml)',data:wtE.map(e=>e.ml),color:col}], opts.showAvg?avV:null, col);
-          return <ChartCard {...cc} key="wasser" title="Wasseraufnahme (ml / Tag)" color={col} empty={!wtE.length} stat={wlAvg?`Ø ${wlAvg} ml`:null} avgVal={avV}>
+          const ds = withAvg([{label:`Wasser (${vU})`,data:wtE.map(e=>vAnz(e.ml)),color:col}], opts.showAvg?avV:null, col);
+          return <ChartCard {...cc} key="wasser" title={`Wasseraufnahme (${vU} / Tag)`} color={col} empty={!wtE.length} stat={wlAvg?`Ø ${wlAvg} ${vU}`:null} avgVal={avV}>
             <CJSChart type={cType||'bar'} height={170} labels={wtE.map(e=>fmtD(e.date))} datasets={ds}/>
-            <div style={{marginTop:8,fontSize:11,color:C.muted}}>Empfehlung: mind. 2.000 ml / Tag</div>
+            <div style={{marginTop:8,fontSize:11,color:C.muted}}>{IMP ? 'Empfehlung: mind. 68 fl oz / Tag' : 'Empfehlung: mind. 2.000 ml / Tag'}</div>
           </ChartCard>;
         }
         case 'schlaf': {
@@ -7620,7 +7699,7 @@ function App() {
 
       secs.push({
         key:'ernaehrung', label:'Ernährung', color:C.water, count:ernEs.length,
-        summary: ernEs.length ? [kcal>0&&`${kcal} kcal`,prot>0&&`${prot.toFixed(0)}g Eiweiß`,wtr>0&&`${wtr} ml Wasser`].filter(Boolean).join(' · ') : 'Noch kein Eintrag',
+        summary: ernEs.length ? [kcal>0&&`${kcal} kcal`,prot>0&&`${prot.toFixed(0)}g Eiweiß`,wtr>0&&`${vAnz(wtr)} ${vU} Wasser`].filter(Boolean).join(' · ') : 'Noch kein Eintrag',
         detail: ()=> ernEs.length===0 ? null : <>
           {kcal>0&&<>
             <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:5,marginBottom:6}}>
@@ -7639,7 +7718,7 @@ function App() {
                 {sfat>0&&<span style={{fontSize:11,color:C.muted}}>ges.Fett <span style={{color:C.text,fontWeight:600}}>{sfat.toFixed(1)}g</span></span>}
                 {fibr>0&&<span style={{fontSize:11,color:C.muted}}>Ballast. <span style={{color:C.success,fontWeight:600}}>{fibr.toFixed(1)}g</span></span>}
                 {salt>0&&<span style={{fontSize:11,color:C.muted}}>Salz <span style={{color:C.text,fontWeight:600}}>{salt.toFixed(2)}g</span></span>}
-                {wtr>0 &&<span style={{fontSize:11,color:C.water,fontWeight:600}}>{wtr} ml Wasser</span>}
+                {wtr>0 &&<span style={{fontSize:11,color:C.water,fontWeight:600}}>{`${vAnz(wtr)} ${vU} Wasser`}</span>}
               </div>
             )}
             {settings.kalorienZiel&&<>
@@ -7687,7 +7766,7 @@ function App() {
                     {d.satFat>0 &&<span style={{fontSize:11}}><span style={{color:C.muted,fontWeight:600}}>{d.satFat}g</span><span style={{color:C.hint}}> g.Fett</span></span>}
                     {d.fiber>0  &&<span style={{fontSize:11}}><span style={{color:C.success,fontWeight:600}}>{d.fiber}g</span><span style={{color:C.hint}}> Bstff.</span></span>}
                     {d.salt>0   &&<span style={{fontSize:11}}><span style={{color:C.muted,fontWeight:600}}>{d.salt}g</span><span style={{color:C.hint}}> Salz</span></span>}
-                    {d.water>0  &&<span style={{fontSize:11,color:C.water,fontWeight:600}}>{d.water}ml H₂O</span>}
+                    {d.water>0  &&<span style={{fontSize:11,color:C.water,fontWeight:600}}>{`${vAnz(d.water)} ${vU} H₂O`}</span>}
                   </div>
                   {d.note&&<div style={{fontSize:11,color:C.hint,marginTop:6,fontStyle:'italic'}}>{d.note}</div>}
                   <EditDel e={e}/>
@@ -7698,7 +7777,7 @@ function App() {
           {waterEs.map(e=>(
             <div key={e.id} style={{background:C.card,borderRadius:8,padding:'10px 14px',marginBottom:5,
               display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-              <span style={{fontSize:13,color:C.water}}>{e.data.water} ml Wasser</span>
+              <span style={{fontSize:13,color:C.water}}>{`${vAnz(e.data.water)} ${vU} Wasser`}</span>
               <EditDel e={e}/>
             </div>
           ))}
@@ -8025,7 +8104,7 @@ function App() {
 
                 {/* Scatter Chart */}
                 <ScatterChart
-                  pairs={corr.pairs}
+                  pairs={corr.factor==='water'&&IMP ? corr.pairs.map(p=>({...p,x:vAnz(p.x)})) : corr.pairs}
                   targetLabel={tFact.label}
                   factorLabel={fFact.label}
                   factorUnit={fFact.unit}
@@ -8106,7 +8185,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.18</span>
+          <span>v9.24</span>
         </div>
       </header>
 
