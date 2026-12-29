@@ -5976,7 +5976,7 @@ function ProfilePanel({ settings, setSettings, onClose, top, entries }) {
         { label:'Einträge gesamt',  value: String(totalEntries) },
         { label:'Tage getrackt',    value: String(trackingDays) },
         { label:'Metriken aktiv',   value: String(Object.keys(METRICS).filter(k=>entries.some(e=>e.type===k)).length) },
-        { label:'Version',          value: 'v9.31' },
+        { label:'Version',          value: 'v9.32' },
         { label:'Speicher',         value: 'localStorage · lokal' },
       ],
       readOnly: true,
@@ -7695,7 +7695,7 @@ function App() {
 
         {/* Benutzerdefinierter Datumsbereich */}
         {range==='custom'&&(
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginTop:10}}>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:8,marginTop:10}}>
             <div>
               <label style={{...ST.lbl,marginBottom:4}}>Von</label>
               <input type="date" max={customTo||toDay()} value={customFrom}
@@ -8292,7 +8292,7 @@ function App() {
         </div>
         <div style={{fontSize:10,color:C.hint,marginTop:3,letterSpacing:0.4,display:'flex',justifyContent:'space-between'}}>
           <span>{`${anzEintraege(entries.length)} · lokal`}</span>
-          <span>v9.31</span>
+          <span>v9.32</span>
         </div>
       </header>
 
